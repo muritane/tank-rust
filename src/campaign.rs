@@ -30,7 +30,7 @@ impl Session{
         if self.game.status!=Status::Won{return Err("Complete this mission first".into());}
         let next=self.index+1;if next>=self.levels.len(){return Err("Campaign complete".into());}
         let mut game=Game::new(Map::parse(&self.levels[next])?,self.game.kind)?;
-        game.credits=self.game.credits;game.ai=self.game.ai;
+        game.credits=self.game.credits;game.ai=self.game.ai;game.friendly_fire=self.game.friendly_fire;game.set_allies(self.game.ally_count);
         self.game=game;self.index=next;Ok(())
     }
     pub fn save(&self,path:&Path)->Result<(),String>{
