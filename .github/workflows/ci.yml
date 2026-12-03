@@ -47,5 +47,5 @@ jobs:
             target/release/tank-rust.exe
             LICENSE
             README.md
-            maps/01.map
+            maps/
           if-no-files-found: error

@@ -32,7 +32,7 @@ impl Map {
         let mut lines=text.lines();
         let legacy=match lines.next(){Some("TANK-RUST 2")=>true,Some("TANK-RUST 3")=>false,_=>return Err("Expected TANK-RUST 2 or 3 map".into())};
         let roster_line=lines.next().and_then(|s|s.strip_prefix("enemies=")).ok_or("Missing enemies= line")?;
-        let roster=Self::parse_roster(roster_line)?;
+        let roster=if roster_line.trim().is_empty(){Vec::new()}else{Self::parse_roster(roster_line)?};
         let victory_bonus=lines.next().and_then(|s|s.strip_prefix("bonus=")).ok_or("Missing bonus= line")?.parse::<u32>().map_err(|_|"Invalid victory bonus")?;
         if victory_bonus>1_000_000{return Err("Victory bonus exceeds 1000000".into());}
         let rows:Vec<_>=lines.collect();
@@ -170,3 +170,6 @@ mod tests{
 
 #[cfg(test)]
 #[test] fn headquarters_is_four_cells(){let m=Map::default_map();let c=m.find(Tile::Base)[0];assert_eq!(m.get((c.0+1,c.1+1)),Tile::Base);assert_eq!(m.find(Tile::Base).len(),1);assert!(!m.fits(anchor(c),false));}
+
+#[cfg(test)]
+#[test] fn unfinished_roster_roundtrips(){let mut m=Map::default_map();m.roster.clear();let loaded=Map::parse(&m.encode()).unwrap();assert!(loaded.roster.is_empty());assert!(loaded.validate().is_err());}

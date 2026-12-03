@@ -119,7 +119,7 @@ impl Game{
     }
     pub fn update(&mut self,input:Input,_dt:f32){
         if self.status!=Status::Playing{return;}
-        self.tick+=1;self.spawn_timer=self.spawn_timer.saturating_sub(1);self.respawn=self.respawn.saturating_sub(1);
+        self.tick=self.tick.wrapping_add(1);self.spawn_timer=self.spawn_timer.saturating_sub(1);self.respawn=self.respawn.saturating_sub(1);
         if self.player.is_none()&&self.lives>0&&self.respawn==0&&self.clear(map::anchor(self.player_spawn)){
             let mut p=Tank::new(self.player_spawn,Dir::Up,self.kind);p.shield=240;self.player=Some(p);
         }
@@ -237,4 +237,23 @@ mod tests{
     #[test]fn replacement_costs_credits(){let mut g=game();assert!(g.buy(TankKind::Scout).is_err());g.credits=500;g.buy(TankKind::Scout).unwrap();assert_eq!(g.credits,350);assert_eq!(g.player.as_ref().unwrap().kind,TankKind::Scout);g.buy(TankKind::Heavy).unwrap();assert_eq!(g.credits,0);assert_eq!(g.player.as_ref().unwrap().hp,4);}
     #[test]fn save_roundtrip(){let mut g=game();g.update(Input{dir:Some(Dir::Right),fire:true},STEP);let before=serde_json::to_string(&g).unwrap();let mut loaded:Game=serde_json::from_str(&before).unwrap();loaded.restore().unwrap();assert_eq!(before,serde_json::to_string(&loaded).unwrap());g.update(Input::default(),STEP);loaded.update(Input::default(),STEP);assert_eq!(serde_json::to_string(&g).unwrap(),serde_json::to_string(&loaded).unwrap());}
     #[test]fn roster_drives_spawn(){let mut g=game();g.map.roster[0]=TankKind::Heavy;g.update(Input::default(),STEP);assert_eq!(g.enemies[0].kind,TankKind::Heavy);assert_eq!(g.enemies[0].hp,4);}
+}
+
+#[cfg(test)]
+#[test] fn destroyed_upgrade_falls_back_to_standard(){
+    let mut g=Game::new(Map::default_map(),TankKind::Scout).unwrap();
+    let p=g.player.as_mut().unwrap();p.shield=0;let pos=p.center();
+    g.bullets.push(Bullet{pos,dir:Dir::Right,friendly:false,damage:2,speed:360});
+    g.update(Input::default(),STEP);
+    assert!(g.player.is_none());assert_eq!(g.kind,TankKind::Standard);assert_eq!(g.lives,2);
+    for _ in 0..121{g.update(Input::default(),STEP);}
+    assert_eq!(g.player.as_ref().unwrap().kind,TankKind::Standard);
+}
+#[cfg(test)]
+#[test] fn projectile_speeds_differ(){
+    let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();
+    g.bullets.push(Bullet{pos:vec2(200.,45.),dir:Dir::Right,friendly:true,damage:1,speed:360});
+    g.bullets.push(Bullet{pos:vec2(200.,65.),dir:Dir::Right,friendly:true,damage:1,speed:480});
+    g.update(Input::default(),STEP);
+    assert_eq!(g.bullets[0].pos.x,203.);assert_eq!(g.bullets[1].pos.x,204.);
 }
