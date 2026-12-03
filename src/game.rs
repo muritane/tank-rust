@@ -1,82 +1,190 @@
-use crate::map::{self, Cell, Map, Tile, CELL, H, W};
+use crate::map::{self, Cell, Map, Pos, Tile, CELL, H, HULL, UNIT, UNREACHABLE, W};
+use crate::tank::TankKind;
 use macroquad::prelude::*;
-use std::collections::VecDeque;
 
-pub const TOTAL_ENEMIES: usize = 12;
-const MAX_ACTIVE: usize = 4;
-pub const STEP: f32 = 1.0 / 120.0;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dir { Up, Right, Down, Left }
-impl Dir {
-    pub const ALL: [Self;4] = [Self::Up,Self::Right,Self::Down,Self::Left];
-    pub fn delta(self)->(i32,i32){match self {Self::Up=>(0,-1),Self::Right=>(1,0),Self::Down=>(0,1),Self::Left=>(-1,0)}}
-    pub fn vec(self)->Vec2 {let (x,y)=self.delta();vec2(x as f32,y as f32)}
-    pub fn next(self,c:Cell)->Option<Cell>{let (x,y)=self.delta();map::offset(c,x,y)}
+pub const STEP: f32=1.0/120.0;
+const MAX_ACTIVE:usize=4;
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub enum Dir{Up,Right,Down,Left}
+impl Dir{
+    pub const ALL:[Self;4]=[Self::Up,Self::Right,Self::Down,Self::Left];
+    pub fn delta(self)->(i32,i32){match self{Self::Up=>(0,-1),Self::Right=>(1,0),Self::Down=>(0,1),Self::Left=>(-1,0)}}
+    pub fn vec(self)->Vec2{let(x,y)=self.delta();vec2(x as f32,y as f32)}
+    pub fn next(self,c:Cell)->Option<Cell>{let(x,y)=self.delta();map::offset(c,x,y)}
+    fn from_delta(d:(i32,i32))->Self{Self::ALL.into_iter().find(|k|k.delta()==d).expect("cardinal direction")}
 }
-pub fn center(c:Cell)->Vec2{vec2((c.0 as f32+0.5)*CELL,(c.1 as f32+0.5)*CELL)}
-pub fn cell_at(p:Vec2)->Option<Cell>{if p.x>=0. && p.y>=0. && p.x<W as f32*CELL && p.y<H as f32*CELL {Some(((p.x/CELL) as usize,(p.y/CELL) as usize))}else{None}}
+pub fn cell_at(p:Vec2)->Option<Cell>{
+    if p.x>=0.&&p.y>=0.&&p.x<W as f32*CELL&&p.y<H as f32*CELL{Some(((p.x/CELL)as usize,(p.y/CELL)as usize))}else{None}
+}
 #[derive(Clone,Debug)]
-pub struct Tank { pub cell:Cell, pub target:Option<Cell>, pub pos:Vec2, pub dir:Dir, pub cooldown:f32, pub shield:f32, think:f32 }
-impl Tank {
-    fn new(c:Cell,dir:Dir)->Self{Self{cell:c,target:None,pos:center(c),dir,cooldown:0.,shield:0.,think:0.}}
-    fn reserves(&self,c:Cell)->bool{self.cell==c||self.target==Some(c)}
-    fn advance(&mut self,speed:f32,dt:f32){if let Some(c)=self.target {let d=center(c)-self.pos;let step=speed*dt;if d.length()<=step {self.pos=center(c);self.cell=c;self.target=None;}else{self.pos+=d.normalize()*step;}} self.cooldown=(self.cooldown-dt).max(0.);self.shield=(self.shield-dt).max(0.);self.think=(self.think-dt).max(0.);}
+pub struct Tank{
+    pub pos:Pos,pub dir:Dir,pub kind:TankKind,pub hp:u8,pub shield:u32,
+    cooldown:u32,carry:u32,target:Option<Cell>,
+}
+impl Tank{
+    fn new(c:Cell,dir:Dir,kind:TankKind)->Self{Self{pos:map::anchor(c),dir,kind,hp:kind.specs().hp,shield:0,cooldown:0,carry:0,target:None}}
+    pub fn center(&self)->Vec2{vec2((self.pos.0+HULL/2)as f32,(self.pos.1+HULL/2)as f32)}
+    fn timers(&mut self){self.cooldown=self.cooldown.saturating_sub(1);self.shield=self.shield.saturating_sub(1);}
+    fn budget(&mut self,enemy:bool)->i32{
+        let speed=self.kind.specs().speed;
+        self.carry+=if enemy{speed*2/3}else{speed};
+        let pixels=self.carry/120;self.carry%=120;pixels as i32
+    }
+    fn step(&mut self,map:&Map,others:&[Pos],pixels:i32){
+        let(dx,dy)=self.dir.delta();
+        for _ in 0..pixels{
+            let p=(self.pos.0+dx,self.pos.1+dy);
+            if !map.fits(p,false)||others.iter().any(|&o|map::overlaps(p,o)){break;}
+            self.pos=p;
+        }
+    }
 }
 #[derive(Clone,Copy,Debug)]
-pub struct Bullet { pub pos:Vec2, pub dir:Dir, pub friendly:bool }
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Status { Playing, Won, Lost }
+pub struct Bullet{pub pos:Vec2,pub dir:Dir,pub friendly:bool,pub damage:u8}
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub enum Status{Playing,Won,Lost}
 #[derive(Clone,Copy,Default)]
-pub struct Input {pub dir:Option<Dir>, pub fire:bool}
-pub struct Game {pub map:Map,pub player:Option<Tank>,pub enemies:Vec<Tank>,pub bullets:Vec<Bullet>,pub lives:u32,pub kills:usize,pub status:Status, pub base_alive:bool,spawned:usize, spawn_timer:f32, respawn:f32, player_spawn:Cell, base:Cell, enemy_spawns:Vec<Cell>, tick:u64}
-impl Game {
-    pub fn new(map:Map)->Result<Self,String>{map.validate()?;let player_spawn=map.find(Tile::Player)[0];let base=map.find(Tile::Base)[0];let enemy_spawns=map.find(Tile::Enemy);let mut p=Tank::new(player_spawn,Dir::Up);p.shield=1.5;Ok(Self{map,player:Some(p),enemies:vec![],bullets:vec![],lives:3,kills:0,status:Status::Playing,base_alive:true,spawned:0,spawn_timer:0.,respawn:0.,player_spawn,base,enemy_spawns,tick:0})}
-    fn open(&self,c:Cell,skip:Option<usize>,player:bool)->bool{!self.map.get(c).blocks_tank() && (player||!self.player.as_ref().is_some_and(|p|p.reserves(c))) && !self.enemies.iter().enumerate().any(|(i,e)|Some(i)!=skip&&e.reserves(c))}
-    fn shoot(bullets:&mut Vec<Bullet>,tank:&mut Tank,friendly:bool){if tank.cooldown<=0. {bullets.push(Bullet{pos:tank.pos+tank.dir.vec()*11.,dir:tank.dir,friendly});tank.cooldown=if friendly{0.29}else{0.95};}}
-    // Reverse breadth-first distance field. Bricks are allowed in the route:
-    // an enemy must stop and shoot them before it can continue.
-    fn distances(&self)->[[u16;W];H]{let mut d=[[u16::MAX;W];H];let mut q=VecDeque::from([self.base]);d[self.base.1][self.base.0]=0;while let Some(c)=q.pop_front(){for n in map::neighbors(c){if d[n.1][n.0]==u16::MAX && !matches!(self.map.get(n),Tile::Steel|Tile::Water){d[n.1][n.0]=d[c.1][c.0]+1;q.push_back(n);}}}d}
-    pub fn update(&mut self,input:Input,dt:f32){
-        if self.status!=Status::Playing{return;}self.tick+=1;
-        self.spawn_timer-=dt;self.respawn-=dt;
-        if self.player.is_none()&&self.lives>0&&self.respawn<=0.&&self.open(self.player_spawn,None,true){let mut p=Tank::new(self.player_spawn,Dir::Up);p.shield=2.;self.player=Some(p);}
-        if self.spawned<TOTAL_ENEMIES&&self.enemies.len()<MAX_ACTIVE&&self.spawn_timer<=0.{let len=self.enemy_spawns.len();if let Some(c)=(0..len).map(|i|self.enemy_spawns[(i+self.spawned)%len]).find(|&c|self.open(c,None,false)){self.enemies.push(Tank::new(c,Dir::Down));self.spawned+=1;self.spawn_timer=1.2;}}
-        if let Some(p)=self.player.as_mut(){p.advance(115.,dt);}
-        let player_move=self.player.as_ref().filter(|p|p.target.is_none()).and_then(|p|input.dir.map(|dir|(dir,dir.next(p.cell).filter(|&c|self.open(c,None,true)))));
-        if let Some(p)=self.player.as_mut(){if let Some((dir,to))=player_move{p.dir=dir;p.target=to;}if input.fire{Self::shoot(&mut self.bullets,p,true);}}
-        let distance=self.distances();
-        for i in 0..self.enemies.len(){
-            self.enemies[i].advance(73.,dt);
-            let e=&self.enemies[i];let c=e.cell;
-            if e.target.is_none()&&e.think<=0.{
-                let mut options:Vec<_>=Dir::ALL.into_iter().filter_map(|dir|{let n=dir.next(c)?;let tile=self.map.get(n);if matches!(tile,Tile::Steel|Tile::Water){return None;}if !matches!(tile,Tile::Brick|Tile::Base)&&!self.open(n,Some(i),false){return None;} let tie=(dir as u64+self.tick/60+i as u64)%4;Some((distance[n.1][n.0],tie,dir,n,tile))}).collect();
-                options.sort_by_key(|v|(v.0,v.1));
-                if let Some(&(_,_,dir,n,tile))=options.first(){let e=&mut self.enemies[i];e.dir=dir;if matches!(tile,Tile::Brick|Tile::Base){Self::shoot(&mut self.bullets,e,false);e.think=0.15;}else{e.target=Some(n);}}
-                else {self.enemies[i].think=0.2;}
+pub struct Input{pub dir:Option<Dir>,pub fire:bool}
+pub struct Game{
+    pub map:Map,pub player:Option<Tank>,pub enemies:Vec<Tank>,pub bullets:Vec<Bullet>,
+    pub lives:u32,pub kills:usize,pub status:Status,pub base_alive:bool,pub earned:u32,
+    pub total_enemies:usize,
+    kind:TankKind,spawned:usize,spawn_timer:u32,respawn:u32,player_spawn:Cell,
+    enemy_spawns:Vec<Cell>,distances:[[u16;W];H],tick:u64,paid:bool,
+}
+impl Game{
+    pub fn new(map:Map,kind:TankKind)->Result<Self,String>{
+        map.validate()?;
+        let player_spawn=map.find(Tile::Player)[0];
+        let enemy_spawns=map.find(Tile::Enemy);
+        let distances=map.distances();let total_enemies=map.roster.len();
+        let mut p=Tank::new(player_spawn,Dir::Up,kind);p.shield=180;
+        Ok(Self{map,player:Some(p),enemies:vec![],bullets:vec![],lives:3,kills:0,status:Status::Playing,base_alive:true,earned:0,total_enemies,kind,spawned:0,spawn_timer:0,respawn:0,player_spawn,enemy_spawns,distances,tick:0,paid:false})
+    }
+    pub fn claim_reward(&mut self)->u32{
+        if self.status==Status::Won&&!self.paid{self.paid=true;self.earned}else{0}
+    }
+    fn clear(&self,p:Pos)->bool{
+        self.map.fits(p,false)&&!self.player.as_ref().is_some_and(|t|map::overlaps(t.pos,p))&&!self.enemies.iter().any(|t|map::overlaps(t.pos,p))
+    }
+    fn shoot(bullets:&mut Vec<Bullet>,t:&mut Tank,friendly:bool){
+        if t.cooldown==0{
+            // Start at the center so a wall immediately beside the hull cannot be skipped.
+            bullets.push(Bullet{pos:t.center(),dir:t.dir,friendly,damage:t.kind.specs().damage});
+            let reload=t.kind.specs().reload;t.cooldown=if friendly{reload}else{reload*2};
+        }
+    }
+    pub fn update(&mut self,input:Input,_dt:f32){
+        if self.status!=Status::Playing{return;}
+        self.tick+=1;self.spawn_timer=self.spawn_timer.saturating_sub(1);self.respawn=self.respawn.saturating_sub(1);
+        if self.player.is_none()&&self.lives>0&&self.respawn==0&&self.clear(map::anchor(self.player_spawn)){
+            let mut p=Tank::new(self.player_spawn,Dir::Up,self.kind);p.shield=240;self.player=Some(p);
+        }
+        if self.spawned<self.total_enemies&&self.enemies.len()<MAX_ACTIVE&&self.spawn_timer==0{
+            let n=self.enemy_spawns.len();
+            if let Some(c)=(0..n).map(|i|self.enemy_spawns[(i+self.spawned)%n]).find(|&c|self.clear(map::anchor(c))){
+                self.enemies.push(Tank::new(c,Dir::Down,self.map.roster[self.spawned]));self.spawned+=1;self.spawn_timer=144;
             }
-            // Periodic fire in the current movement direction.
-            if (self.tick+i as u64*19)%53==0{Self::shoot(&mut self.bullets,&mut self.enemies[i],false);}
+        }
+        let enemy_positions:Vec<_>=self.enemies.iter().map(|t|t.pos).collect();
+        if let Some(p)=self.player.as_mut(){
+            p.timers();
+            if let Some(d)=input.dir{p.dir=d;let pixels=p.budget(false);p.step(&self.map,&enemy_positions,pixels);}
+            else{p.carry=0;}
+            if input.fire{Self::shoot(&mut self.bullets,p,true);}
+        }
+        for i in 0..self.enemies.len(){
+            let others:Vec<_>=self.enemies.iter().enumerate().filter(|(j,_)|*j!=i).map(|(_,t)|t.pos).chain(self.player.iter().map(|t|t.pos)).collect();
+            let e=&mut self.enemies[i];e.timers();
+            if e.target.is_none(){
+                let c=((e.pos.0/UNIT)as usize,(e.pos.1/UNIT)as usize);
+                if let Some(d)=self.map.base_direction(c){
+                    e.dir=Dir::from_delta(d);Self::shoot(&mut self.bullets,e,false);
+                }else{
+                    let mut options:Vec<_>=Dir::ALL.into_iter().filter_map(|dir|{
+                        let n=dir.next(c)?;let pos=map::anchor(n);let distance=self.distances[n.1][n.0];
+                        if distance==UNREACHABLE||!self.map.fits(pos,true)||others.iter().any(|&o|map::overlaps(o,pos)){return None;}
+                        Some((distance,(dir as u64+self.tick/60+i as u64)%4,dir,n))
+                    }).collect();
+                    options.sort_by_key(|v|(v.0,v.1));
+                    if let Some(&(_,_,dir,n))=options.first(){e.dir=dir;e.target=Some(n);}
+                }
+            }
+            if let Some(target)=e.target{
+                let p=map::anchor(target);
+                let remaining=(p.0-e.pos.0).abs()+(p.1-e.pos.1).abs();
+                let budget=e.budget(true).min(remaining);
+                let before=e.pos;e.step(&self.map,&others,budget);
+                if e.pos==p{e.target=None;}
+                else if budget>0&&e.pos==before{
+                    Self::shoot(&mut self.bullets,e,false);
+                    // At an aligned position, replan around a temporarily blocked neighbor.
+                    if e.pos.0%UNIT==0&&e.pos.1%UNIT==0&&others.iter().any(|&o|map::overlaps(o,p)){e.target=None;}
+                }
+            }
+            if (self.tick+i as u64*19)%53==0{Self::shoot(&mut self.bullets,e,false);}
         }
         let mut survivors=Vec::with_capacity(self.bullets.len());
         for mut b in std::mem::take(&mut self.bullets){
-            b.pos+=b.dir.vec()*300.*dt;
-            let Some(c)=cell_at(b.pos) else {continue};
-            match self.map.get(c){Tile::Brick=>{self.map.set(c,Tile::Floor);continue},Tile::Steel=>continue,Tile::Base=>{self.base_alive=false;self.map.set(c,Tile::Floor);self.status=Status::Lost;continue},_=>{}}
-            if b.friendly {if let Some(i)=self.enemies.iter().position(|e|hit(e.pos,b.pos)){self.enemies.remove(i);self.kills+=1;continue;}}
-            else if let Some(p)=self.player.as_ref(){if hit(p.pos,b.pos){if p.shield<=0.{self.player=None;self.lives-=1;self.respawn=1.;if self.lives==0{self.status=Status::Lost;}}continue;}}
+            b.pos+=b.dir.vec()*3.;
+            if cell_at(b.pos).is_none(){continue;}
+            // A narrow shell has a small physical radius. This also lets a tank
+            // clear both lanes of brick along its 2-cell-wide footprint.
+            let d=b.dir.vec();let side=vec2(-d.y,d.x)*3.;
+            let cells=[b.pos,b.pos+side,b.pos-side].into_iter().filter_map(cell_at).collect::<Vec<_>>();
+            if cells.iter().any(|&c|self.map.get(c)==Tile::Base){
+                self.base_alive=false;self.status=Status::Lost;
+                for c in self.map.find(Tile::Base){self.map.set(c,Tile::Floor);}continue;
+            }
+            let mut blocked=false;
+            for c in cells{match self.map.get(c){Tile::Brick=>{self.map.set(c,Tile::Floor);blocked=true;},Tile::Steel=>blocked=true,_=>{}}}
+            if blocked{continue;}
+            if b.friendly{
+                if let Some(i)=self.enemies.iter().position(|t|hit(t,b.pos)){
+                    let e=&mut self.enemies[i];e.hp=e.hp.saturating_sub(b.damage);
+                    if e.hp==0{let e=self.enemies.remove(i);self.kills+=1;self.earned+=e.kind.specs().bounty;}
+                    continue;
+                }
+            }else if self.player.as_ref().is_some_and(|t|hit(t,b.pos)){
+                if let Some(p)=self.player.as_mut(){if p.shield==0{p.hp=p.hp.saturating_sub(b.damage);}}
+                if self.player.as_ref().is_some_and(|p|p.hp==0){
+                    self.player=None;self.lives-=1;self.respawn=120;if self.lives==0{self.status=Status::Lost;}
+                }
+                continue;
+            }
             survivors.push(b);
         }
         self.bullets=survivors;
-        // Opposing shells cancel on contact.
-        let mut dead=vec![false;self.bullets.len()];for i in 0..self.bullets.len(){if dead[i]{continue;}for j in i+1..self.bullets.len(){if !dead[j]&&self.bullets[i].friendly!=self.bullets[j].friendly&&self.bullets[i].pos.distance(self.bullets[j].pos)<6.{dead[i]=true;dead[j]=true;break;}}}let mut i=0;self.bullets.retain(|_|{let keep=!dead[i];i+=1;keep});
-        if self.status==Status::Playing&&self.kills==TOTAL_ENEMIES{self.status=Status::Won;}
+        let mut dead=vec![false;self.bullets.len()];
+        for i in 0..self.bullets.len(){if dead[i]{continue;}for j in i+1..self.bullets.len(){
+            if !dead[j]&&self.bullets[i].friendly!=self.bullets[j].friendly&&self.bullets[i].pos.distance(self.bullets[j].pos)<6.{dead[i]=true;dead[j]=true;break;}
+        }}
+        let mut i=0;self.bullets.retain(|_|{let keep=!dead[i];i+=1;keep});
+        if self.status==Status::Playing&&self.kills==self.total_enemies{self.status=Status::Won;self.earned+=self.map.victory_bonus;}
     }
 }
-fn hit(a:Vec2,b:Vec2)->bool{let d=(a-b).abs();d.x<=12.&&d.y<=12.}
+fn hit(t:&Tank,p:Vec2)->bool{let d=(t.center()-p).abs();d.x<HULL as f32/2.+2.&&d.y<HULL as f32/2.+2.}
 #[cfg(test)]
-mod tests{use super::*;
-    #[test]fn spawn_and_move(){let mut g=Game::new(Map::default_map()).unwrap();let start=g.player.as_ref().unwrap().pos;for _ in 0..45{g.update(Input{dir:Some(Dir::Right),fire:false},STEP);}assert!(g.player.as_ref().unwrap().pos.x>start.x);assert!(!g.enemies.is_empty());}
-    #[test]fn brick_destroyed(){let mut g=Game::new(Map::default_map()).unwrap();let c=(4,4);g.map.set(c,Tile::Brick);g.bullets.push(Bullet{pos:center(c),dir:Dir::Right,friendly:true});g.update(Input::default(),STEP);assert_eq!(g.map.get(c),Tile::Floor);}
-    #[test]fn base_loss(){let mut g=Game::new(Map::default_map()).unwrap();g.bullets.push(Bullet{pos:center(g.base),dir:Dir::Up,friendly:false});g.update(Input::default(),STEP);assert_eq!(g.status,Status::Lost);}
-    #[test]fn steel_survives(){let mut g=Game::new(Map::default_map()).unwrap();let c=(4,4);g.map.set(c,Tile::Steel);g.bullets.push(Bullet{pos:center(c),dir:Dir::Right,friendly:true});g.update(Input::default(),STEP);assert_eq!(g.map.get(c),Tile::Steel);assert!(g.bullets.is_empty());}
+mod tests{
+    use super::*;
+    fn game()->Game{Game::new(Map::default_map(),TankKind::Standard).unwrap()}
+    #[test]fn immediate_stop_and_turn(){
+        let mut g=game();let p=g.player.as_ref().unwrap().pos;
+        for _ in 0..3{g.update(Input{dir:Some(Dir::Right),fire:false},STEP);}
+        let q=g.player.as_ref().unwrap().pos;assert!(q.0>p.0&&q.0-p.0<UNIT);
+        g.update(Input::default(),STEP);assert_eq!(g.player.as_ref().unwrap().pos,q);
+        g.update(Input{dir:Some(Dir::Up),fire:false},STEP);assert!(g.player.as_ref().unwrap().pos.1<q.1);
+    }
+    #[test]fn brick_destroyed(){
+        let mut g=game();let c=(4,4);g.map.set(c,Tile::Brick);
+        let p=map::anchor(c);g.bullets.push(Bullet{pos:vec2(p.0 as f32+8.,p.1 as f32+8.),dir:Dir::Right,friendly:true,damage:1});
+        g.update(Input::default(),STEP);assert_eq!(g.map.get(c),Tile::Floor);
+    }
+    #[test]fn base_loss(){
+        let mut g=game();let p=map::anchor(g.map.find(Tile::Base)[0]);
+        g.bullets.push(Bullet{pos:vec2(p.0 as f32+8.,p.1 as f32+8.),dir:Dir::Up,friendly:false,damage:1});
+        g.update(Input::default(),STEP);assert_eq!(g.status,Status::Lost);
+    }
+    #[test]fn reward_only_once(){let mut g=game();g.status=Status::Won;g.earned=200;assert_eq!(g.claim_reward(),200);assert_eq!(g.claim_reward(),0);}
+    #[test]fn roster_drives_spawn(){let mut g=game();g.map.roster[0]=TankKind::Heavy;g.update(Input::default(),STEP);assert_eq!(g.enemies[0].kind,TankKind::Heavy);assert_eq!(g.enemies[0].hp,4);}
 }
