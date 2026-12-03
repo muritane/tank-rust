@@ -291,7 +291,7 @@ async fn main(){
                 }
                 if button("REMOVE LAST TANK",48.,452.,260.,34.,false){m.roster.pop();}
                 if button("CLEAR ROSTER",48.,494.,260.,34.,false){m.roster.clear();}
-                txt(&format!("Spawn order ({} tanks)",365.,150.,23.,ACCENT);
+                txt("Spawn order ({} tanks)",365.,150.,23.,ACCENT);
                 let groups=m.roster_string();for(i,line)in groups.split(',').filter(|s|!s.is_empty()).take(9).enumerate(){txt(line,365.,186.+i as f32*26.,21.,INK);}
                 if groups.split(',').count()>9{txt("More groups follow...",365.,425.,17.,MUTED);}
                 txt("Victory bonus",365.,478.,22.,INK);adjust(&mut m.victory_bonus,25,0,1_000_000,365.,492.);
