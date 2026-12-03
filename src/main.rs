@@ -88,7 +88,7 @@ fn pick_save(save:bool)->Option<std::path::PathBuf>{
     if save{d.set_file_name("campaign-save.json").save_file()}else{d.pick_file()}
 }
 fn save_session(session:&mut Option<Session>,settings:Settings,msg:&mut String){
-    if let Some(s)=session.as_mut(){s.set_defaults(settings.ai,settings.speed,settings.debug);if let Some(path)=pick_save(true){*msg=match s.save(&path){Ok(())=>format!("Saved {}",path.display()),Err(e)=>e};}}
+    if let Some(s)=session.as_mut(){s.set_defaults(settings.ai,settings.speed,settings.debug);s.game.friendly_fire=settings.friendly_fire;s.game.set_allies(settings.allies);if let Some(path)=pick_save(true){*msg=match s.save(&path){Ok(())=>format!("Saved {}",path.display()),Err(e)=>e};}}
     else{*msg="No campaign to save".into();}
 }
 fn load_session(session:&mut Option<Session>,settings:&mut Settings,msg:&mut String)->bool{
@@ -211,17 +211,19 @@ async fn main(){
                     if garage_key{if g.can_buy(){screen=Screen::Garage;paused=true;}else{msg="Garage locked until death or mission end".into();}}
                     if !paused&&screen==Screen::Play{
                         accumulator=(accumulator+get_frame_time().min(0.1)*settings.speed).min(0.35);
-                        let controls=input();while accumulator>=STEP{let alive=g.player.is_some();g.update(controls,STEP);accumulator-=STEP;if alive&&g.player.is_none(){paused=true;accumulator=0.;msg="Tank destroyed. F3 to buy, P to deploy Standard.".into();break;}if g.status!=Status::Playing{paused=true;accumulator=0.;break;}}
+                        let controls=input();while accumulator>=STEP{let alive=g.player.is_some();g.update(controls,STEP);accumulator-=STEP;if alive&&g.player.is_none(){paused=true;accumulator=0.;msg=if g.lives>0{"Tank destroyed. F3 to buy, P to deploy."}else{"No lives remaining."}.into();break;}if g.status!=Status::Playing{paused=true;accumulator=0.;break;}}
                     }else{accumulator=0.;}
                     map_draw(&g.map,false);
                     if settings.debug{
                         let k=if settings.allied_view{&g.allied_knowledge}else{&g.enemy_knowledge};
                         for y in 0..H{for x in 0..W{
                             let i=y*W+x;
-                            let col=if k.tiles[i]==0{Color::from_rgba(4,8,12,225)}
-                            else if g.tick().saturating_add(1).saturating_sub(k.seen[i])<=12{Color::from_rgba(73,175,215,60)}
-                            else{Color::from_rgba(16,35,48,125)};
-                            draw_rectangle(OX+x as f32*CELL,OY+y as f32*CELL,CELL,CELL,col);
+                            let px=OX+x as f32*CELL;let py=OY+y as f32*CELL;
+                            if let Some(tile)=k.tile((x,y)){
+                                tile_graphic(tile,px,py,CELL,false);
+                                let col=if g.tick().saturating_add(1).saturating_sub(k.seen[i])<=12{Color::from_rgba(73,175,215,60)}else{Color::from_rgba(16,35,48,125)};
+                                draw_rectangle(px,py,CELL,CELL,col);
+                            }else{draw_rectangle(px,py,CELL,CELL,Color::from_rgba(4,8,12,255));}
                         }}
                         if let Some((x,y))=k.recent_contact(g.tick()){
                             let q=vec2(OX+(x as f32+0.5)*CELL,OY+(y as f32+0.5)*CELL);
@@ -245,7 +247,7 @@ async fn main(){
                     for a in &g.allies{tank_draw(a,true);let p=a.center()+vec2(OX,OY);draw_circle_lines(p.x,p.y,19.,1.5,SKYBLUE);}
                     for e in &g.enemies{tank_draw(e,false);}
                     for b in &g.bullets{let p=b.pos+vec2(OX,OY);draw_circle(p.x,p.y,if b.damage>1{4.}else{2.8},if b.friendly{YELLOW}else{ORANGE});}
-                    for(x,y)in g.map.find(Tile::Forest){draw_rectangle(OX+x as f32*CELL,OY+y as f32*CELL,CELL,CELL,Color::from_rgba(35,88,39,125));}
+                    if !settings.debug{for(x,y)in g.map.find(Tile::Forest){draw_rectangle(OX+x as f32*CELL,OY+y as f32*CELL,CELL,CELL,Color::from_rgba(35,88,39,125));}}
                     txt(if is_practice{"PRACTICE"}else{&campaign_title},SX+14.,94.,23.,ACCENT);
                     txt(&format!("Tank: {}",g.kind.name()),SX+14.,123.,20.,INK);
                     txt(&format!("Lives {} / Armor {}",g.lives,g.player.as_ref().map_or(0,|p|p.hp)),SX+14.,151.,20.,INK);
@@ -319,7 +321,7 @@ async fn main(){
                 }
                 if button("REMOVE LAST TANK",48.,452.,260.,34.,false){m.roster.pop();}
                 if button("CLEAR ROSTER",48.,494.,260.,34.,false){m.roster.clear();}
-                txt("Spawn order ({} tanks)",365.,150.,23.,ACCENT);
+                txt(&format!("Spawn order ({} tanks)",m.roster.len()),365.,150.,23.,ACCENT);
                 let groups=m.roster_string();for(i,line)in groups.split(',').filter(|s|!s.is_empty()).take(9).enumerate(){txt(line,365.,186.+i as f32*26.,21.,INK);}
                 if groups.split(',').count()>9{txt("More groups follow...",365.,425.,17.,MUTED);}
                 txt("Victory bonus",365.,478.,22.,INK);adjust(&mut m.victory_bonus,25,0,1_000_000,365.,492.);

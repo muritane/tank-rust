@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased / v0.3
+## Unreleased / v0.4
+
+- Fix spawn-order count label and use AI display names directly.
+- Restrict vehicle purchases to deployment, death and mission transitions.
+- Team-shared directional vision, remembered terrain and contacts, frontier planning and collision feedback.
+- Friendly damage toggle, firing-lane checks and teammate reservations.
+- Optional allied AI tanks; team-specific fog/vision overlay.
+- Backward-compatible campaign snapshots with AI memory and allies.
+
+## v0.3
 
 - Main menu, two-mission campaign and custom JSON campaign manifests.
 - Full versioned game snapshots and native map/save/campaign file dialogs.

@@ -135,7 +135,7 @@ impl Game{
     }
     fn shoot(bullets:&mut Vec<Bullet>,t:&mut Tank,friendly:bool){
         if t.cooldown==0{
-            // Start at the center so a wall immediately beside the hull cannot be skipped.
+            // Start at the muzzle; pixel substeps detect a wall immediately outside the hull.
             bullets.push(Bullet{pos:t.center()+t.dir.vec()*(HULL as f32/2.),dir:t.dir,friendly,damage:t.kind.specs().damage,speed:t.kind.specs().projectile_speed});
             let reload=t.kind.specs().reload;t.cooldown=if friendly{reload}else{reload*2};
         }
@@ -152,13 +152,13 @@ impl Game{
                 if let Some(dir)=ai::firing_direction(map,t,hostiles,&friends,friendly){
                     t.dir=dir;Self::shoot(bullets,t,friendly);
                     // Do not permanently camp a firing lane when reloading.
-                    if t.cooldown==if friendly{t.kind.specs().reload}else{t.kind.specs().reload*2}{continue;}
+                    if t.cooldown==(if friendly{t.kind.specs().reload}else{t.kind.specs().reload*2}){continue;}
                 }
                 let hq=Dir::ALL.into_iter().find(|&dir|{
                     let(dx,dy)=dir.delta();let k=if dx>0||dy>0{2}else{1};
                     map::offset(c,dx*k,dy*k).is_some_and(|n|knowledge.tile(n)==Some(Tile::Base))
                 });
-                if !friendly&&mode==Ai::Assault{
+                if !friendly&&(mode==Ai::Assault||(mode==Ai::Sweep&&tick%600<180)){
                     if let Some(dir)=hq.filter(|&d|ai::safe_fire(map,t,d,&friends,UNIT as f32*3.)){
                         t.dir=dir;Self::shoot(bullets,t,false);continue;
                     }
@@ -200,6 +200,13 @@ impl Game{
                     if solid||hq||(!brick&&t.stalled>=18)||t.stalled>=180{
                         if let Some(origin)=t.origin.take(){if map::anchor(origin)!=t.pos{t.target=Some(origin);}else{t.target=None;}}
                         else if t.pos.0%UNIT==0&&t.pos.1%UNIT==0{t.target=None;}
+                        else{
+                            // Legacy saves may lack an origin. Recover the aligned anchor behind us.
+                            let (dx,dy)=t.dir.delta();
+                            let x=if dx<0{(t.pos.0+UNIT-1)/UNIT}else{t.pos.0/UNIT};
+                            let y=if dy<0{(t.pos.1+UNIT-1)/UNIT}else{t.pos.1/UNIT};
+                            if x>=0&&y>=0&&x<(W-1)as i32&&y<(H-1)as i32{t.target=Some((x as usize,y as usize));}
+                        }
                         t.stalled=0;
                     }
                 }else if t.pos!=before{t.stalled=0;}
@@ -212,7 +219,7 @@ impl Game{
         if self.player.is_none()&&self.lives>0&&self.respawn==0&&self.clear(map::anchor(self.player_spawn)){
             let mut p=Tank::new(self.player_spawn,Dir::Up,self.kind);p.shield=240;self.player=Some(p);
         }
-        if self.spawned<self.total_enemies&&self.enemies.len()<if self.ally_count>0{3}else{MAX_ACTIVE}&&self.spawn_timer==0{
+        if self.spawned<self.total_enemies&&self.enemies.len()<(if self.ally_count>0{3}else{MAX_ACTIVE})&&self.spawn_timer==0{
             let n=self.enemy_spawns.len();
             if let Some(c)=(0..n).map(|i|self.enemy_spawns[(i+self.spawned)%n]).find(|&c|self.clear(map::anchor(c))){
                 self.enemies.push(Tank::new(c,Dir::Down,self.map.roster[self.spawned]));self.spawned+=1;self.spawn_timer=144;
@@ -358,3 +365,12 @@ mod tests{
 }
 #[cfg(test)]
 #[test] fn allies_spawn_without_overlap(){let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();g.set_allies(2);assert_eq!(g.allies.len(),2);let p=g.player.as_ref().unwrap().pos;assert!(g.allies.iter().all(|a|!map::overlaps(a.pos,p)));assert!(!map::overlaps(g.allies[0].pos,g.allies[1].pos));}
+
+#[cfg(test)]
+#[test] fn firing_lane_and_sensor_direction(){
+    let m=Map::default_map();let shooter=Tank::new((10,10),Dir::Up,TankKind::Standard);
+    let p=shooter.center();assert!(ai::in_cone(&shooter,p+vec2(0.,-100.)));assert!(!ai::in_cone(&shooter,p+vec2(0.,100.)));
+    let friend=map::anchor((10,7));assert!(!ai::safe_fire(&m,&shooter,Dir::Up,&[friend],100.));assert!(ai::safe_fire(&m,&shooter,Dir::Up,&[map::anchor((15,7))],100.));
+}
+#[cfg(test)]
+#[test] fn replacement_after_death_and_between_missions(){let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();g.credits=500;g.update(Input::default(),STEP);assert!(!g.can_buy());g.player=None;g.lives=2;assert!(g.buy(TankKind::Scout).is_ok());g.status=Status::Won;assert!(g.buy(TankKind::Heavy).is_ok());}
