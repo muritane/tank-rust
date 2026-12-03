@@ -1,0 +1,11 @@
+[package]
+name = "tank-rust"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "A tile-based tank arcade game and map editor"
+repository = "https://github.com/muritane/tank-rust"
+publish = false
+
+[dependencies]
+macroquad = "0.4.16"
