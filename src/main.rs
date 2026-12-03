@@ -1,10 +1,13 @@
 mod map;
 mod game;
 mod tank;
-use game::{Dir, Game, Input, Status, STEP};
+mod campaign;
+use game::{Ai, Dir, Game, Input, Status, STEP};
 use map::{Map, Tile, CELL, H, W};
 use macroquad::prelude::*;
-use tank::{Garage, TankKind};
+use tank::TankKind;
+use campaign::Session;
+use rfd::FileDialog;
 
 const OX:f32=16.;const OY:f32=64.;const SX:f32=760.;
 const BG:Color=Color::new(0.055,0.07,0.075,1.);
@@ -27,7 +30,20 @@ fn tile_graphic(t:Tile,x:f32,y:f32,s:f32,editor:bool){
         _=>{}
     }
 }
-fn map_draw(m:&Map,editor:bool){for y in 0..H{for x in 0..W{let t=m.get((x,y));let xx=OX+x as f32*CELL;let yy=OY+y as f32*CELL;tile_graphic(t,xx,yy,CELL,editor);if editor{draw_rectangle_lines(xx,yy,CELL,CELL,0.65,Color::from_rgba(65,77,70,110));}}}draw_rectangle_lines(OX-1.,OY-1.,W as f32*CELL+2.,H as f32*CELL+2.,1.,MUTED);}
+fn map_draw(m:&Map,editor:bool){
+    for y in 0..H{for x in 0..W{
+        let t=m.raw((x,y));let xx=OX+x as f32*CELL;let yy=OY+y as f32*CELL;
+        tile_graphic(if matches!(t,Tile::Base|Tile::Player|Tile::Enemy){Tile::Floor}else{t},xx,yy,CELL,false);
+        if editor{draw_rectangle_lines(xx,yy,CELL,CELL,0.65,Color::from_rgba(65,77,70,110));}
+    }}
+    for(x,y)in m.find(Tile::Base){tile_graphic(Tile::Base,OX+x as f32*CELL,OY+y as f32*CELL,2.*CELL,false);}
+    for t in [Tile::Player,Tile::Enemy]{for(x,y)in m.find(t){
+        let px=OX+x as f32*CELL;let py=OY+y as f32*CELL;
+        if editor{tile_graphic(t,px,py,2.*CELL,true);}
+        else{draw_rectangle_lines(px+1.,py+1.,2.*CELL-2.,2.*CELL-2.,1.,Color::from_rgba(82,96,88,145));}
+    }}
+    draw_rectangle_lines(OX-1.,OY-1.,W as f32*CELL+2.,H as f32*CELL+2.,1.,MUTED);
+}
 fn tank_draw(t:&game::Tank,friendly:bool){
     let p=t.center()+vec2(OX,OY);let d=t.dir.vec();let side=vec2(-d.y,d.x);
     let c=match(t.kind,friendly){
@@ -56,149 +72,234 @@ fn tank_draw(t:&game::Tank,friendly:bool){
 }
 fn button(label:&str,x:f32,y:f32,w:f32,h:f32,selected:bool)->bool{let r=Rect::new(x,y,w,h);let(mx,my)=mouse_position();let hot=r.contains(vec2(mx,my));draw_rectangle(x,y,w,h,if selected{Color::from_rgba(75,70,44,255)}else if hot{Color::from_rgba(54,66,66,255)}else{Color::from_rgba(37,48,48,255)});draw_rectangle_lines(x,y,w,h,1.,if selected{ACCENT}else{Color::from_rgba(72,88,84,255)});txt(label,x+9.,y+h/2.+6.,18.,INK);hot&&is_mouse_button_pressed(MouseButton::Left)}
 fn input()->Input{let dir=if is_key_down(KeyCode::Up)||is_key_down(KeyCode::W){Some(Dir::Up)}else if is_key_down(KeyCode::Right)||is_key_down(KeyCode::D){Some(Dir::Right)}else if is_key_down(KeyCode::Down)||is_key_down(KeyCode::S){Some(Dir::Down)}else if is_key_down(KeyCode::Left)||is_key_down(KeyCode::A){Some(Dir::Left)}else{None};Input{dir,fire:is_key_down(KeyCode::Space)}}
-fn start(m:&Map,g:&mut Option<Game>,garage:&Garage,msg:&mut String){
-    match Game::new(m.clone(),garage.selected){Ok(new)=>{*g=Some(new);msg.clear();},Err(e)=>*msg=e}
-}
+
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum Screen{Menu,Play,Editor,Garage,Settings,Roster}
 #[derive(Clone,Copy)]
-enum DialogKind{Save,Load,Roster,Bonus}
-struct Dialog{kind:DialogKind,text:String}
-fn open_dialog(kind:DialogKind,m:&Map,path:&str)->Dialog{
-    let text=match kind{DialogKind::Save|DialogKind::Load=>path.to_owned(),DialogKind::Roster=>m.roster_string(),DialogKind::Bonus=>m.victory_bonus.to_string()};
-    // Discard pending characters from the shortcut that opened the dialog.
-    while get_char_pressed().is_some(){}
-    Dialog{kind,text}
+struct Settings{ai:Ai,speed:f32,debug:bool}
+impl Default for Settings{fn default()->Self{Self{ai:Ai::Sweep,speed:1.,debug:false}}}
+fn pick_map(save:bool)->Option<std::path::PathBuf>{
+    let d=FileDialog::new().add_filter("Tank Rust map",&["map"]);
+    if save{d.set_file_name("level.map").save_file()}else{d.pick_file()}
 }
-fn apply_dialog(d:&Dialog,m:&mut Map,path:&mut String,msg:&mut String)->Result<(),String>{
-    let s=d.text.trim();
-    match d.kind{
-        DialogKind::Save=>{if s.is_empty(){return Err("Enter a file path".into());}m.save(s)?;*path=s.to_owned();*msg=format!("Saved {s}");}
-        DialogKind::Load=>{if s.is_empty(){return Err("Enter a file path".into());}let loaded=Map::load(s)?;*m=loaded;*path=s.to_owned();*msg=format!("Loaded {s}");}
-        DialogKind::Roster=>{m.roster=Map::parse_roster(s)?;*msg=format!("Roster: {} enemies",m.roster.len());}
-        DialogKind::Bonus=>{let n=s.parse::<u32>().map_err(|_|"Enter a whole number")?;if n>1_000_000{return Err("Maximum bonus is 1000000".into());}m.victory_bonus=n;*msg=format!("Victory bonus: {n}");}
+fn pick_save(save:bool)->Option<std::path::PathBuf>{
+    let d=FileDialog::new().add_filter("Tank Rust campaign save",&["json"]);
+    if save{d.set_file_name("campaign-save.json").save_file()}else{d.pick_file()}
+}
+fn save_session(session:&mut Option<Session>,settings:Settings,msg:&mut String){
+    if let Some(s)=session.as_mut(){s.set_defaults(settings.ai,settings.speed,settings.debug);if let Some(path)=pick_save(true){*msg=match s.save(&path){Ok(())=>format!("Saved {}",path.display()),Err(e)=>e};}}
+    else{*msg="No campaign to save".into();}
+}
+fn load_session(session:&mut Option<Session>,settings:&mut Settings,msg:&mut String)->bool{
+    let Some(path)=pick_save(false)else{return false;};
+    match Session::load(&path){
+        Ok(s)=>{*settings=Settings{ai:s.game.ai,speed:s.speed,debug:s.debug};*session=Some(s);*msg="Campaign restored (paused)".into();true}
+        Err(e)=>{*msg=e;false}
     }
-    Ok(())
 }
-fn dialog_frame(mut d:Dialog,m:&mut Map,path:&mut String,msg:&mut String)->Option<Dialog>{
-    if is_key_pressed(KeyCode::Escape){return None;}
-    if (is_key_down(KeyCode::LeftControl)||is_key_down(KeyCode::RightControl))&&is_key_pressed(KeyCode::A){d.text.clear();}
-    if is_key_pressed(KeyCode::Backspace){d.text.pop();}
-    while let Some(ch)=get_char_pressed(){if !ch.is_control()&&d.text.chars().count()<512{d.text.push(ch);}}
-    draw_rectangle(0.,0.,1000.,680.,Color::from_rgba(0,0,0,185));
-    draw_rectangle(130.,205.,740.,222.,PANEL);draw_rectangle_lines(130.,205.,740.,222.,2.,ACCENT);
-    let(title,hint)=match d.kind{
-        DialogKind::Save=>("SAVE MAP AS","Type a relative or absolute path. Existing files are overwritten."),
-        DialogKind::Load=>("OPEN MAP","Type the path of a TANK-RUST 2 map file."),
-        DialogKind::Roster=>("ENEMY ROSTER","Ordered groups, e.g. standard:4,scout:3,heavy:2,assault:1"),
-        DialogKind::Bonus=>("VICTORY BONUS","Credits awarded on mission completion (0-1000000)."),
-    };
-    txt(title,150.,239.,26.,ACCENT);txt(hint,150.,269.,18.,MUTED);
-    draw_rectangle(150.,285.,700.,44.,BG);draw_rectangle_lines(150.,285.,700.,44.,1.,MUTED);
-    let mut visible=String::new();
-    for ch in d.text.chars().rev(){let next=format!("{ch}{visible}");if measure_text(&next,None,20,1.).width>665.{break;}visible=next;}
-    txt(&format!("{visible}|"),161.,313.,20.,INK);
-    txt("Ctrl+A: clear   Backspace: delete   Esc: cancel",150.,352.,18.,MUTED);
-    let confirm=button("ENTER / CONFIRM",150.,371.,200.,36.,false)||is_key_pressed(KeyCode::Enter);
-    let cancel=button("CANCEL",364.,371.,140.,36.,false);
-    if cancel{return None;}
-    if confirm{match apply_dialog(&d,m,path,msg){Ok(())=>return None,Err(e)=>*msg=e}}
-    Some(d)
+fn new_session(s:Result<Session,String>,session:&mut Option<Session>,settings:Settings,msg:&mut String)->bool{
+    match s{Ok(mut s)=>{s.set_defaults(settings.ai,settings.speed,settings.debug);*session=Some(s);*msg="New campaign ready (paused)".into();true},Err(e)=>{*msg=e;false}}
 }
-fn garage_draw(garage:&mut Garage,msg:&mut String){
-    txt("GARAGE",OX+12.,104.,32.,ACCENT);
-    txt(&format!("Available credits: {}",garage.credits),OX+12.,139.,25.,INK);
-    txt("Purchase once, then select an owned tank. Session only.",OX+12.,167.,19.,MUTED);
+fn active<'a>(session:&'a mut Option<Session>,practice:&'a mut Option<Game>,is_practice:bool)->Option<&'a mut Game>{
+    if is_practice{practice.as_mut()}else{session.as_mut().map(|s|&mut s.game)}
+}
+fn slider(x:f32,y:f32,w:f32,value:&mut f32){
+    let(mx,my)=mouse_position();
+    if Rect::new(x-8.,y-15.,w+16.,30.).contains(vec2(mx,my))&&is_mouse_button_down(MouseButton::Left){
+        *value=((0.25+(mx-x).clamp(0.,w)/w*2.75)*4.).round()/4.;
+    }
+    draw_rectangle(x,y-2.,w,4.,MUTED);let p=x+(*value-0.25)/2.75*w;
+    draw_circle(p,y,8.,ACCENT);
+}
+/// A dropdown with reserved space below it, so choices never overlap other controls.
+fn dropdown(id:&'static str,open:&mut Option<&'static str>,labels:&[&str],selected:usize,x:f32,y:f32,w:f32)->Option<usize>{
+    if button(&format!("{}  v",labels[selected]),x,y,w,34.,*open==Some(id)){*open=if *open==Some(id){None}else{Some(id)};return None;}
+    if *open==Some(id){
+        for(i,label)in labels.iter().enumerate(){if button(label,x,y+36.+i as f32*32.,w,30.,i==selected){*open=None;return Some(i);}}
+    }
+    None
+}
+fn adjust(value:&mut u32,step:u32,min:u32,max:u32,x:f32,y:f32){
+    if button("-",x,y,36.,32.,false){*value=value.saturating_sub(step).max(min);}
+    txt(&value.to_string(),x+48.,y+23.,22.,INK);
+    if button("+",x+154.,y,36.,32.,false){*value=value.saturating_add(step).min(max);}
+}
+fn garage_draw(g:&mut Game,msg:&mut String){
+    txt("TANK GARAGE",OX+12.,104.,32.,ACCENT);
+    txt(&format!("Credits: {}    Active tank: {}",g.credits,g.kind.name()),OX+12.,139.,25.,INK);
+    txt("A purchase replaces your current tank. Destroyed tanks are lost.",OX+12.,167.,19.,MUTED);
     for(i,k)in TankKind::ALL.into_iter().enumerate(){
         let x=OX+12.+(i%2)as f32*360.;let y=186.+(i/2)as f32*174.;
-        let spec=k.specs();draw_rectangle(x,y,344.,160.,PANEL);draw_rectangle_lines(x,y,344.,160.,1.,if garage.selected==k{ACCENT}else{MUTED});
+        let spec=k.specs();draw_rectangle(x,y,344.,160.,PANEL);draw_rectangle_lines(x,y,344.,160.,1.,if g.kind==k{ACCENT}else{MUTED});
         txt(k.name(),x+12.,y+30.,26.,INK);
         txt(&format!("Armor {}  /  Damage {}",spec.hp,spec.damage),x+12.,y+56.,19.,MUTED);
-        txt(&format!("Speed {}  /  Reload {:.2}s",spec.speed,spec.reload as f32/120.),x+12.,y+80.,19.,MUTED);
-        txt(&format!("Enemy bounty: {}",spec.bounty),x+12.,y+104.,18.,MUTED);
-        let label=if garage.selected==k{"SELECTED".into()}else if garage.owns(k){"SELECT".into()}else{format!("BUY  /  {}",spec.price)};
-        if button(&label,x+12.,y+116.,200.,32.,garage.selected==k){
-            *msg=match garage.select_or_buy(k){Ok(())=>format!("Selected {}",k.name()),Err(e)=>e.to_owned()};
-        }
+        txt(&format!("Move {}  /  Shell {} px/s",spec.speed,spec.projectile_speed),x+12.,y+80.,19.,MUTED);
+        txt(&format!("Reload {:.2}s  /  Bounty {}",spec.reload as f32/120.,spec.bounty),x+12.,y+104.,18.,MUTED);
+        let label=if g.kind==k{"ACTIVE".into()}else if k==TankKind::Standard{"FREE REPLACEMENT".into()}else{format!("BUY  /  {}",spec.price)};
+        if button(&label,x+12.,y+116.,240.,32.,g.kind==k){*msg=match g.buy(k){Ok(())=>format!("Active tank: {}",k.name()),Err(e)=>e};}
     }
 }
 #[macroquad::main(conf)]
 async fn main(){
-    let mut m=Map::default_map();let mut garage=Garage::default();
-    let mut game=Game::new(m.clone(),garage.selected).ok();
-    let mut in_garage=false;let mut brush=Tile::Brick;let mut msg=String::new();let mut accumulator=0.;
-    let mut path=String::new();let mut dialog:Option<Dialog>=None;
+    let mut m=Map::default_map();let mut session:Option<Session>=None;let mut practice:Option<Game>=None;
+    let mut screen=Screen::Menu;let mut is_practice=false;let mut settings=Settings::default();let mut settings_back=Screen::Menu;
+    let mut brush=Tile::Brick;let mut msg=String::new();let mut accumulator=0.;let mut paused=true;
+    let mut open=None;let mut roster_kind=0usize;let mut roster_count=1u32;
     loop{
-        let blocked=dialog.is_some();
-        if !blocked{
-            if is_key_pressed(KeyCode::F2)||is_key_pressed(KeyCode::Escape){game=None;in_garage=false;accumulator=0.;}
-            if is_key_pressed(KeyCode::F3)&&game.as_ref().map_or(true,|g|g.status!=Status::Playing){game=None;in_garage=true;accumulator=0.;}
-            if is_key_pressed(KeyCode::F5){start(&m,&mut game,&garage,&mut msg);if game.is_some(){in_garage=false;}accumulator=0.;}
+        let previous_screen=screen;
+        if is_key_pressed(KeyCode::Escape){
+            screen=match screen{Screen::Play=>if is_practice{Screen::Editor}else{Screen::Menu},Screen::Garage=>Screen::Play,Screen::Settings=>settings_back,Screen::Roster=>Screen::Editor,_=>Screen::Menu};
+            paused=true;open=None;
         }
-        clear_background(BG);txt("TANK / RUST",OX,37.,34.,ACCENT);txt("ARCADE ENGINE   /   PROTOTYPE 02",266.,35.,18.,MUTED);
+        clear_background(BG);txt("TANK / RUST",OX,37.,34.,ACCENT);txt("ARCADE ENGINE   /   PROTOTYPE 03",266.,35.,18.,MUTED);
         draw_rectangle(SX,OY,224.,560.,PANEL);
-        if in_garage{
-            garage_draw(&mut garage,&mut msg);
-            txt("READY ROOM",SX+14.,94.,24.,ACCENT);txt("Select your tank",SX+14.,123.,20.,INK);
-            if button("F5 / START MISSION",SX+12.,536.,200.,34.,false){start(&m,&mut game,&garage,&mut msg);if game.is_some(){in_garage=false;}accumulator=0.;}
-            if button("F2 / MAP EDITOR",SX+12.,578.,200.,34.,false){in_garage=false;}
-        }else if let Some(g)=game.as_mut(){
-            accumulator=(accumulator+get_frame_time().min(0.1)).min(0.15);let controls=input();while accumulator>=STEP{g.update(controls,STEP);accumulator-=STEP;}
-            garage.credits=garage.credits.saturating_add(g.claim_reward());
-            map_draw(&g.map,false);
-            if let Some(p)=&g.player{tank_draw(p,true);}for e in &g.enemies{tank_draw(e,false);}
-            for b in &g.bullets{let p=b.pos+vec2(OX,OY);draw_circle(p.x,p.y,if b.damage>1{4.}else{2.8},if b.friendly{YELLOW}else{ORANGE});}
-            for(x,y)in g.map.find(Tile::Forest){draw_rectangle(OX+x as f32*CELL,OY+y as f32*CELL,CELL,CELL,Color::from_rgba(35,88,39,125));}
-            txt("DEFEND THE HQ",SX+14.,94.,24.,ACCENT);
-            txt(&format!("Tank: {}",garage.selected.name()),SX+14.,127.,20.,INK);
-            txt(&format!("Lives: {}",g.lives),SX+14.,157.,22.,INK);
-            txt(&format!("Armor: {}",g.player.as_ref().map_or(0,|p|p.hp)),SX+14.,187.,22.,INK);
-            txt(&format!("Hostiles: {}",g.total_enemies-g.kills),SX+14.,217.,22.,INK);
-            txt(&format!("Mission credits: {}",g.earned),SX+14.,247.,20.,INK);
-            txt(&format!("Bank: {}",garage.credits),SX+14.,277.,20.,INK);
-            txt(if g.base_alive{"HQ ONLINE"}else{"HQ DESTROYED"},SX+14.,309.,20.,if g.base_alive{GREEN}else{RED});
-            for(i,s)in ["WASD / arrows: move","Space: fire","F2 / Esc: map editor","F5: restart"].iter().enumerate(){txt(s,SX+14.,350.+i as f32*25.,17.,MUTED);}
-            if g.status!=Status::Playing{
-                let s=if g.status==Status::Won{"MISSION COMPLETE"}else{"MISSION FAILED"};
-                draw_rectangle(OX+110.,OY+205.,500.,126.,Color::from_rgba(10,15,16,235));draw_rectangle_lines(OX+110.,OY+205.,500.,126.,2.,ACCENT);
-                let w=measure_text(s,None,36,1.).width;txt(s,OX+360.-w/2.,OY+255.,36.,ACCENT);
-                txt("F3: garage    F5: replay    F2: editor",OX+190.,OY+294.,21.,INK);
-            }
-            if g.status!=Status::Playing&&button("F3 / GARAGE",SX+12.,494.,200.,34.,false){game=None;in_garage=true;accumulator=0.;}
-            else if button("F2 / MAP EDITOR",SX+12.,536.,200.,34.,false){game=None;accumulator=0.;}
-            else if button("F5 / RESTART",SX+12.,578.,200.,34.,false){start(&m,&mut game,&garage,&mut msg);accumulator=0.;}
-        }else{
-            if !blocked{
-                let keys=[KeyCode::Key1,KeyCode::Key2,KeyCode::Key3,KeyCode::Key4,KeyCode::Key5,KeyCode::Key6,KeyCode::Key7,KeyCode::Key8];
-                for(i,key)in keys.into_iter().enumerate(){if is_key_pressed(key){brush=Tile::ALL[i];}}
-                for(key,kind)in [(KeyCode::F6,DialogKind::Save),(KeyCode::F7,DialogKind::Load),(KeyCode::F8,DialogKind::Roster),(KeyCode::F9,DialogKind::Bonus)]{
-                    if is_key_pressed(key){dialog=Some(open_dialog(kind,&m,&path));break;}
+        match screen{
+            Screen::Menu=>{
+                txt("CAMPAIGN COMMAND",48.,121.,34.,ACCENT);
+                txt("Defend the headquarters. Earn credits. Replace your tank.",48.,156.,22.,MUTED);
+                if button("CONTINUE",48.,194.,340.,48.,false){
+                    if session.is_some()||load_session(&mut session,&mut settings,&mut msg){screen=Screen::Play;is_practice=false;paused=true;}
+                }
+                if button("NEW GAME  /  BUILT-IN CAMPAIGN",48.,252.,340.,48.,false)&&new_session(Session::bundled(),&mut session,settings,&mut msg){screen=Screen::Play;is_practice=false;paused=true;}
+                if button("OPEN CAMPAIGN FILE",48.,310.,340.,48.,false){
+                    if let Some(path)=FileDialog::new().add_filter("Campaign manifest",&["json"]).pick_file(){
+                        if new_session(Session::from_manifest(&path),&mut session,settings,&mut msg){screen=Screen::Play;is_practice=false;paused=true;}
+                    }
+                }
+                if button("LOAD SAVED GAME",48.,368.,340.,48.,false)&&load_session(&mut session,&mut settings,&mut msg){screen=Screen::Play;is_practice=false;paused=true;}
+                if button("SETTINGS",48.,426.,340.,48.,false){settings_back=Screen::Menu;screen=Screen::Settings;}
+                if button("MAP EDITOR",48.,484.,340.,48.,false){screen=Screen::Editor;}
+                if button("EXIT",48.,542.,340.,48.,false){break;}
+                if let Some(s)=session.as_ref(){
+                    txt("CURRENT CAMPAIGN",432.,222.,23.,ACCENT);txt(&s.name,432.,254.,22.,INK);
+                    txt(&format!("Mission {} / {}",s.index+1,s.count()),432.,282.,20.,MUTED);
+                    txt(&format!("Credits: {}",s.game.credits),432.,310.,20.,MUTED);
+                    if button("SAVE CURRENT GAME",432.,344.,270.,38.,false){save_session(&mut session,settings,&mut msg);}
+                    txt("New game replaces the current session.",432.,410.,17.,MUTED);
+                    txt("Save first if you want to keep it.",432.,435.,17.,MUTED);
                 }
             }
-            let(mx,my)=mouse_position();
-            if !blocked&&dialog.is_none(){if let Some(c)=game::cell_at(vec2(mx-OX,my-OY)){
-                if is_mouse_button_down(MouseButton::Right){m.paint(c,Tile::Floor);}else if is_mouse_button_down(MouseButton::Left){m.paint(c,brush);}
-            }}
-            map_draw(&m,true);
-            if let Some((x,y))=game::cell_at(vec2(mx-OX,my-OY)){
-                let s=if matches!(brush,Tile::Player|Tile::Enemy){2.*CELL}else{CELL};
-                draw_rectangle_lines(OX+x as f32*CELL+1.,OY+y as f32*CELL+1.,s-2.,s-2.,2.,ACCENT);
+            Screen::Settings=>{
+                txt("SETTINGS",48.,115.,32.,ACCENT);txt("Enemy behavior",48.,156.,22.,INK);
+                let labels=["HQ assault","Explore / sweep","Hunt player"];
+                let ix=Ai::ALL.iter().position(|&a|a==settings.ai).unwrap_or(0);
+                if let Some(i)=dropdown("ai",&mut open,&labels,ix,48.,170.,280.){settings.ai=Ai::ALL[i];}
+                txt("HQ assault: navigate to base.",370.,192.,20.,MUTED);
+                txt("Sweep: prefer less-visited areas.",370.,225.,20.,MUTED);
+                txt("Hunt: prefer positions near player.",370.,258.,20.,MUTED);
+                txt(&format!("Simulation speed: {:.2}x",settings.speed),48.,348.,23.,INK);slider(60.,380.,320.,&mut settings.speed);
+                if button(if settings.debug{"AI overlay: ON"}else{"AI overlay: OFF"},48.,420.,280.,38.,settings.debug){settings.debug=!settings.debug;}
+                txt("Overlay shows visited anchors and current enemy targets.",370.,443.,18.,MUTED);
+                if button("BACK",48.,540.,200.,42.,false){screen=settings_back;open=None;}
             }
-            txt("MAP WORKSHOP",SX+14.,92.,23.,ACCENT);
-            txt("Spawns need 2x2 clear cells",SX+14.,116.,16.,MUTED);
-            for(i,t)in Tile::ALL.into_iter().enumerate(){
-                let y=128.+i as f32*27.;
-                if button(&format!("{}  {}",i+1,t.name()),SX+12.,y,200.,25.,brush==t)&&!blocked{brush=t;}
-                tile_graphic(t,SX+185.,y+4.,17.,true);
+            Screen::Play=>{
+                if is_key_pressed(KeyCode::P){paused=!paused;}
+                if is_key_pressed(KeyCode::F3){screen=Screen::Garage;paused=true;}
+                if is_key_pressed(KeyCode::F4){settings_back=Screen::Play;screen=Screen::Settings;paused=true;}
+                let mut save=false;let mut advance=false;
+                let campaign_title=session.as_ref().map(|s|format!("MISSION {} / {}",s.index+1,s.count())).unwrap_or_default();
+                let has_next=session.as_ref().is_some_and(|s|s.index+1<s.count());
+                if let Some(g)=active(&mut session,&mut practice,is_practice){
+                    g.ai=settings.ai;
+                    if !paused&&screen==Screen::Play{
+                        accumulator=(accumulator+get_frame_time().min(0.1)*settings.speed).min(0.35);
+                        let controls=input();while accumulator>=STEP{g.update(controls,STEP);accumulator-=STEP;}
+                    }else{accumulator=0.;}
+                    map_draw(&g.map,false);
+                    if settings.debug{
+                        for y in 0..H{for x in 0..W{let n=g.visits[y*W+x];if n>0{
+                            draw_rectangle(OX+x as f32*CELL,OY+y as f32*CELL,CELL,CELL,Color::from_rgba(65,153,220,(n.min(12)*10+20)as u8));
+                        }}}
+                        for e in &g.enemies{if let Some((x,y))=e.target{
+                            let p=e.center()+vec2(OX,OY);let q=vec2(OX+x as f32*CELL+16.,OY+y as f32*CELL+16.);
+                            draw_line(p.x,p.y,q.x,q.y,2.,SKYBLUE);draw_circle_lines(q.x,q.y,5.,1.5,SKYBLUE);
+                        }}
+                    }
+                    if let Some(p)=&g.player{tank_draw(p,true);}for e in &g.enemies{tank_draw(e,false);}
+                    for b in &g.bullets{let p=b.pos+vec2(OX,OY);draw_circle(p.x,p.y,if b.damage>1{4.}else{2.8},if b.friendly{YELLOW}else{ORANGE});}
+                    for(x,y)in g.map.find(Tile::Forest){draw_rectangle(OX+x as f32*CELL,OY+y as f32*CELL,CELL,CELL,Color::from_rgba(35,88,39,125));}
+                    txt(if is_practice{"PRACTICE"}else{&campaign_title},SX+14.,94.,23.,ACCENT);
+                    txt(&format!("Tank: {}",g.kind.name()),SX+14.,123.,20.,INK);
+                    txt(&format!("Lives {} / Armor {}",g.lives,g.player.as_ref().map_or(0,|p|p.hp)),SX+14.,151.,20.,INK);
+                    txt(&format!("Hostiles: {}",g.total_enemies-g.kills),SX+14.,178.,20.,INK);
+                    txt(&format!("Credits: {}",g.credits),SX+14.,205.,22.,ACCENT);
+                    txt(if g.base_alive{"HQ ONLINE"}else{"HQ DESTROYED"},SX+14.,233.,20.,if g.base_alive{GREEN}else{RED});
+                    if button(if paused{"PLAY  /  P"}else{"PAUSE  /  P"},SX+12.,248.,200.,34.,paused){paused=!paused;}
+                    txt(&format!("Time {:.2}x",settings.speed),SX+14.,310.,20.,INK);slider(SX+22.,332.,180.,&mut settings.speed);
+                    if button("F3 / GARAGE",SX+12.,350.,200.,32.,false){screen=Screen::Garage;paused=true;}
+                    if button("F4 / SETTINGS",SX+12.,388.,200.,32.,false){settings_back=Screen::Play;screen=Screen::Settings;paused=true;}
+                    if !is_practice&&button("SAVE GAME",SX+12.,426.,200.,32.,false){paused=true;save=true;}
+                    if g.status==Status::Won&&!is_practice&&has_next&&button("NEXT MISSION",SX+12.,464.,200.,32.,false){advance=true;paused=true;}
+                    if button(if is_practice{"BACK TO EDITOR"}else{"MAIN MENU"},SX+12.,578.,200.,34.,false){screen=if is_practice{Screen::Editor}else{Screen::Menu};paused=true;}
+                    if g.status!=Status::Playing{
+                        let s=if g.status==Status::Lost{"MISSION FAILED"}else if is_practice||has_next{"MISSION COMPLETE"}else{"CAMPAIGN COMPLETE"};
+                        draw_rectangle(OX+110.,OY+205.,500.,126.,Color::from_rgba(10,15,16,235));draw_rectangle_lines(OX+110.,OY+205.,500.,126.,2.,ACCENT);
+                        let w=measure_text(s,None,36,1.).width;txt(s,OX+360.-w/2.,OY+255.,36.,ACCENT);
+                        txt("Use the menu at the right",OX+252.,OY+294.,21.,INK);
+                    }else if paused{
+                        draw_rectangle(OX+250.,OY+236.,220.,62.,Color::from_rgba(10,15,16,220));
+                        txt("PAUSED  /  P",OX+270.,OY+275.,28.,ACCENT);
+                    }
+                }else{screen=Screen::Menu;}
+                if save{save_session(&mut session,settings,&mut msg);}
+                if advance{if let Some(s)=session.as_mut(){match s.advance(){Ok(())=>{msg="Next mission ready".into();accumulator=0.;},Err(e)=>msg=e}}}
             }
-            if button("F5 / PLAYTEST",SX+12.,352.,200.,30.,false)&&!blocked{start(&m,&mut game,&garage,&mut msg);accumulator=0.;}
-            if button("F3 / GARAGE",SX+12.,386.,200.,30.,false)&&!blocked{in_garage=true;}
-            for(i,(label,kind))in [("F6 / SAVE AS",DialogKind::Save),("F7 / OPEN FILE",DialogKind::Load),("F8 / ENEMY ROSTER",DialogKind::Roster),("F9 / VICTORY BONUS",DialogKind::Bonus)].into_iter().enumerate(){
-                if button(label,SX+12.,420.+i as f32*34.,200.,30.,false)&&!blocked{dialog=Some(open_dialog(kind,&m,&path));}
+            Screen::Garage=>{
+                if let Some(g)=active(&mut session,&mut practice,is_practice){garage_draw(g,&mut msg);}
+                if button("BACK TO BATTLE",SX+12.,536.,200.,34.,false){screen=Screen::Play;paused=true;}
+                if button("MAIN MENU",SX+12.,578.,200.,34.,false){screen=Screen::Menu;}
             }
-            if button("RESET TO MAP 01",SX+12.,556.,200.,30.,false)&&!blocked{m=Map::default_map();path.clear();msg="Restored bundled map".into();}
-            let valid=m.validate().is_ok();txt(if valid{"MAP VALID"}else{"MAP NEEDS FIXES"},SX+14.,608.,18.,if valid{GREEN}else{ORANGE});
+            Screen::Editor=>{
+                let keys=[KeyCode::Key1,KeyCode::Key2,KeyCode::Key3,KeyCode::Key4,KeyCode::Key5,KeyCode::Key6,KeyCode::Key7,KeyCode::Key8];
+                for(i,key)in keys.into_iter().enumerate(){if is_key_pressed(key){brush=Tile::ALL[i];}}
+                let(mx,my)=mouse_position();
+                if let Some(c)=game::cell_at(vec2(mx-OX,my-OY)){
+                    if is_mouse_button_down(MouseButton::Right){m.paint(c,Tile::Floor);}else if is_mouse_button_down(MouseButton::Left){m.paint(c,brush);}
+                }
+                map_draw(&m,true);
+                if let Some((x,y))=game::cell_at(vec2(mx-OX,my-OY)){
+                    let s=if matches!(brush,Tile::Player|Tile::Enemy|Tile::Base){2.*CELL}else{CELL};
+                    draw_rectangle_lines(OX+x as f32*CELL+1.,OY+y as f32*CELL+1.,s-2.,s-2.,2.,ACCENT);
+                }
+                txt("MAP WORKSHOP",SX+14.,92.,23.,ACCENT);txt("Objects use 2x2 cells",SX+14.,116.,16.,MUTED);
+                for(i,t)in Tile::ALL.into_iter().enumerate(){
+                    let y=128.+i as f32*27.;
+                    if button(&format!("{}  {}",i+1,t.name()),SX+12.,y,200.,25.,brush==t){brush=t;}
+                    tile_graphic(t,SX+185.,y+4.,17.,true);
+                }
+                if button("F5 / PLAYTEST",SX+12.,352.,200.,30.,false)||is_key_pressed(KeyCode::F5){
+                    match Game::new(m.clone(),TankKind::Standard){Ok(mut g)=>{g.ai=settings.ai;practice=Some(g);is_practice=true;screen=Screen::Play;paused=true;},Err(e)=>msg=e}
+                }
+                if button("F6 / SAVE AS",SX+12.,386.,200.,30.,false)||is_key_pressed(KeyCode::F6){
+                    if let Some(p)=pick_map(true){msg=match m.save(&p){Ok(())=>format!("Saved {}",p.display()),Err(e)=>e};}
+                }
+                if button("F7 / OPEN FILE",SX+12.,420.,200.,30.,false)||is_key_pressed(KeyCode::F7){
+                    if let Some(p)=pick_map(false){match Map::load(&p){Ok(loaded)=>{m=loaded;msg=format!("Loaded {}",p.display());},Err(e)=>msg=e}}
+                }
+                if button("F8 / MISSION SETUP",SX+12.,454.,200.,30.,false)||is_key_pressed(KeyCode::F8){screen=Screen::Roster;}
+                if button("RESET TO MAP 01",SX+12.,488.,200.,30.,false){m=Map::default_map();msg="Restored bundled map".into();}
+                if button("MAIN MENU",SX+12.,552.,200.,30.,false){screen=Screen::Menu;}
+                let valid=m.validate().is_ok();txt(if valid{"MAP VALID"}else{"MAP NEEDS FIXES"},SX+14.,608.,18.,if valid{GREEN}else{ORANGE});
+            }
+            Screen::Roster=>{
+                txt("MISSION SETUP",48.,110.,32.,ACCENT);
+                txt("Enemy type",48.,150.,21.,INK);let labels=["Standard","Scout","Heavy","Assault"];
+                if let Some(i)=dropdown("roster",&mut open,&labels,roster_kind,48.,164.,260.){roster_kind=i;}
+                txt("Number of tanks to append",48.,348.,20.,INK);adjust(&mut roster_count,1,1,100,48.,362.);
+                if button("ADD TO ROSTER",48.,408.,260.,36.,false){
+                    if m.roster.len()+roster_count as usize<=100{m.roster.extend(std::iter::repeat(TankKind::ALL[roster_kind]).take(roster_count as usize));}else{msg="Maximum 100 enemies".into();}
+                }
+                if button("REMOVE LAST TANK",48.,452.,260.,34.,false){m.roster.pop();}
+                if button("CLEAR ROSTER",48.,494.,260.,34.,false){m.roster.clear();}
+                txt(&format!("Spawn order ({} tanks)",365.,150.,23.,ACCENT);
+                let groups=m.roster_string();for(i,line)in groups.split(',').filter(|s|!s.is_empty()).take(9).enumerate(){txt(line,365.,186.+i as f32*26.,21.,INK);}
+                if groups.split(',').count()>9{txt("More groups follow...",365.,425.,17.,MUTED);}
+                txt("Victory bonus",365.,478.,22.,INK);adjust(&mut m.victory_bonus,25,0,1_000_000,365.,492.);
+                if button("BACK TO EDITOR",SX+12.,552.,200.,36.,false){screen=Screen::Editor;open=None;}
+            }
         }
-        if let Some(d)=dialog.take(){dialog=dialog_frame(d,&mut m,&mut path,&mut msg);}
-        txt(if in_garage{"GARAGE / session credits"}else if game.is_some(){"PLAY MODE / F2: workshop"}else{"EDITOR / F5: playtest / F6: save as / F7: open / F8: roster / F9: bonus"},OX,652.,18.,MUTED);
+        if screen!=previous_screen{open=None;accumulator=0.;}
+        txt("WASD / arrows: move    Space: fire    P: pause    Esc: back",OX,652.,18.,MUTED);
         if !msg.is_empty(){let visible:String=msg.chars().take(105).collect();txt(&visible,OX,674.,16.,ACCENT);}
         next_frame().await;
     }

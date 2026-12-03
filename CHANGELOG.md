@@ -1,17 +1,23 @@
 # Changelog
 
-## Unreleased
+## Unreleased / v0.3
 
-- Fine-grained integer tank movement with a 32×32 hull spanning multiple 18-pixel terrain cells.
-- Larger, differentiated tanks and unobtrusive gameplay terrain.
-- Version 2 map format, new first level, arbitrary file paths, editable enemy roster and victory bonus.
-- Four tank classes, session garage, kill bounties and mission completion bonus.
-- Footprint, map format, movement, roster and economy tests.
-- Historical research and feature review in docs/FEATURES.md.
+- Main menu, two-mission campaign and custom JSON campaign manifests.
+- Full versioned game snapshots and native map/save/campaign file dialogs.
+- Single active tank, immediate kill credits, paid replacement and free Standard respawn.
+- Full-sized HQ and spawn markers, v3 map format with v2 migration.
+- Three selectable enemy behaviors, exploration/target overlay.
+- Per-class projectile speed, pause and 0.25–3x time slider.
+- Dropdowns and steppers for mission setup and AI selection.
+
+## v0.2
+
+- Fine-grained integer tank movement and larger tanks.
+- Version 2 map format, editable enemy roster, map file paths.
+- Four tank classes and initial garage.
+- Historical research in docs/FEATURES.md.
 
 ## Initial prototype
 
 - Tile-based arcade engine, enemy AI, one original map and map editor.
 - MIT license and cross-platform CI.
-
-No stable release has been published yet.

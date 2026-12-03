@@ -30,7 +30,7 @@ pub struct Map {
 impl Map {
     pub fn parse(text:&str)->Result<Self,String>{
         let mut lines=text.lines();
-        if lines.next()!=Some("TANK-RUST 2"){return Err("Expected TANK-RUST 2 map (legacy 26x20 maps need conversion)".into());}
+        let legacy=match lines.next(){Some("TANK-RUST 2")=>true,Some("TANK-RUST 3")=>false,_=>return Err("Expected TANK-RUST 2 or 3 map".into())};
         let roster_line=lines.next().and_then(|s|s.strip_prefix("enemies=")).ok_or("Missing enemies= line")?;
         let roster=Self::parse_roster(roster_line)?;
         let victory_bonus=lines.next().and_then(|s|s.strip_prefix("bonus=")).ok_or("Missing bonus= line")?.parse::<u32>().map_err(|_|"Invalid victory bonus")?;
@@ -42,6 +42,7 @@ impl Map {
             if row.chars().count()!=W{return Err(format!("Row {} must contain {W} cells",y+1));}
             for(x,ch)in row.chars().enumerate(){map.tiles[y][x]=Tile::from_char(ch).ok_or_else(||format!("Unknown tile '{ch}' at {},{}",x+1,y+1))?;}
         }
+        if legacy { for c in map.find(Tile::Base) { map.set(c,Tile::Floor); let at=(c.0.min(W-2),c.1.min(H-2)); map.paint(at,Tile::Base); } }
         Ok(map)
     }
     pub fn parse_roster(s:&str)->Result<Vec<TankKind>,String>{
@@ -65,15 +66,36 @@ impl Map {
         groups.into_iter().map(|(k,n)|format!("{}:{n}",k.id())).collect::<Vec<_>>().join(",")
     }
     pub fn default_map()->Self{Self::parse(DEFAULT_MAP).expect("bundled map must parse")}
-    pub fn get(&self,c:Cell)->Tile{self.tiles[c.1][c.0]}
+    pub fn get(&self,c:Cell)->Tile{
+        for y in c.1.saturating_sub(1)..=c.1{for x in c.0.saturating_sub(1)..=c.0{
+            if self.tiles[y][x]==Tile::Base{return Tile::Base;}
+        }}
+        self.tiles[c.1][c.0]
+    }
+    pub fn raw(&self,c:Cell)->Tile{self.tiles[c.1][c.0]}
+    fn object_at(&self,c:Cell)->Option<Cell>{
+        for y in c.1.saturating_sub(1)..=c.1{for x in c.0.saturating_sub(1)..=c.0{
+            if matches!(self.raw((x,y)),Tile::Base|Tile::Player|Tile::Enemy){return Some((x,y));}
+        }}None
+    }
     pub fn set(&mut self,c:Cell,t:Tile){self.tiles[c.1][c.0]=t;}
     pub fn paint(&mut self,c:Cell,t:Tile){
-        if matches!(t,Tile::Base|Tile::Player){for old in self.find(t){self.set(old,Tile::Floor);}}
-        self.set(c,t);
+        if matches!(t,Tile::Base|Tile::Player|Tile::Enemy){
+            if c.0+1>=W||c.1+1>=H{return;}
+            if matches!(t,Tile::Base|Tile::Player){for old in self.find(t){self.set(old,Tile::Floor);}}
+            for y in c.1..c.1+2{for x in c.0..c.0+2{
+                if let Some(old)=self.object_at((x,y)){self.set(old,Tile::Floor);}
+                self.set((x,y),Tile::Floor);
+            }}
+            self.set(c,t);
+        }else{
+            if let Some(old)=self.object_at(c){self.set(old,Tile::Floor);}
+            self.set(c,t);
+        }
     }
-    pub fn find(&self,t:Tile)->Vec<Cell>{(0..H).flat_map(|y|(0..W).map(move|x|(x,y))).filter(|&c|self.get(c)==t).collect()}
+    pub fn find(&self,t:Tile)->Vec<Cell>{(0..H).flat_map(|y|(0..W).map(move|x|(x,y))).filter(|&c|self.raw(c)==t).collect()}
     pub fn encode(&self)->String{
-        let mut s=format!("TANK-RUST 2\nenemies={}\nbonus={}\n",self.roster_string(),self.victory_bonus);
+        let mut s=format!("TANK-RUST 3\nenemies={}\nbonus={}\n",self.roster_string(),self.victory_bonus);
         for row in &self.tiles{for t in row{s.push(t.ch());}s.push('\n');}s
     }
     pub fn save(&self,path:impl AsRef<Path>)->Result<(),String>{let p=path.as_ref();if let Some(parent)=p.parent().filter(|p|!p.as_os_str().is_empty()){fs::create_dir_all(parent).map_err(|e|e.to_string())?;}fs::write(p,self.encode()).map_err(|e|e.to_string())}
@@ -114,6 +136,16 @@ impl Map {
         let p=self.find(Tile::Player);let b=self.find(Tile::Base);let e=self.find(Tile::Enemy);
         if p.len()!=1||b.len()!=1||e.is_empty(){return Err("Need one player, one HQ and at least one enemy spawn".into());}
         if self.roster.is_empty()||self.roster.len()>100{return Err("Enemy roster must contain 1-100 tanks".into());}
+        let objects:Vec<_>=p.iter().chain(b.iter()).chain(e.iter()).copied().collect();
+        for (i,c) in objects.iter().copied().enumerate(){
+            if c.0+1>=W||c.1+1>=H{return Err("Object needs a full 2x2 footprint".into());}
+            if objects[i+1..].iter().any(|&n|overlaps(anchor(c),anchor(n))){return Err("Object footprints overlap".into());}
+            if self.raw(c)==Tile::Base{
+                for y in c.1..c.1+2{for x in c.0..c.0+2{
+                    if (x,y)!=c && self.raw((x,y))!=Tile::Floor{return Err("HQ footprint must be clear".into());}
+                }}
+            }
+        }
         let d=self.distances();
         for c in p.into_iter().chain(e){
             if !self.fits(anchor(c),false){return Err(format!("Spawn at {},{} needs a clear 2x2 area",c.0+1,c.1+1));}
@@ -135,3 +167,6 @@ mod tests{
     #[test] fn no_overlapping_hulls(){assert!(overlaps((0,0),(31,31)));assert!(!overlaps((0,0),(32,0)));}
     #[test] fn rejects_legacy(){assert!(Map::parse("....................").is_err());}
 }
+
+#[cfg(test)]
+#[test] fn headquarters_is_four_cells(){let m=Map::default_map();let c=m.find(Tile::Base)[0];assert_eq!(m.get((c.0+1,c.1+1)),Tile::Base);assert_eq!(m.find(Tile::Base).len(),1);assert!(!m.fits(anchor(c),false));}
