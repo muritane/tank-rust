@@ -81,6 +81,12 @@ impl Tank {
             (self.pos.1 + HULL / 2) as f32,
         )
     }
+    fn transform(&mut self,kind:TankKind){
+        self.kind=kind;
+        self.hp=kind.specs().hp;
+        self.cooldown=self.cooldown.max(kind.specs().reload);
+        self.carry=0;
+    }
     fn timers(&mut self) {
         self.cooldown = self.cooldown.saturating_sub(1);
         self.shield = self.shield.saturating_sub(1);
@@ -110,6 +116,7 @@ pub struct Bullet {
     pub dir: Dir,
     pub friendly: bool,
     pub damage: u8,
+    pub siege: bool,
     pub speed: u32,
 }
 mod vec2_serde {
@@ -160,6 +167,12 @@ pub struct Input {
     pub dir: Option<Dir>,
     pub fire: bool,
 }
+/// A mystery vehicle crate; the result is rolled at spawn and saved, but hidden in the UI.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Pickup {
+    pub cell: Cell,
+    pub kind: TankKind,
+}
 #[derive(Serialize, Deserialize)]
 pub struct Game {
     #[serde(with = "map_serde")]
@@ -167,6 +180,9 @@ pub struct Game {
     pub player: Option<Tank>,
     pub enemies: Vec<Tank>,
     pub bullets: Vec<Bullet>,
+    pub pickups: Vec<Pickup>,
+    pub last_player_change: Option<(TankKind,u64)>,
+    rng_state: u64,
     pub lives: u32,
     pub kills: usize,
     pub status: Status,
@@ -198,6 +214,7 @@ struct TeamContext<'a> {
     map: &'a Map,
     hostiles: &'a [Tank],
     player: Option<Pos>,
+    pickups: &'a [Pickup],
     mode: Ai,
     friendly: bool,
     tick: u64,
@@ -215,6 +232,9 @@ impl Game {
             player: Some(p),
             enemies: vec![],
             bullets: vec![],
+            pickups: vec![],
+            last_player_change: None,
+            rng_state: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64,
             lives: 3,
             kills: 0,
             status: Status::Playing,
@@ -236,6 +256,41 @@ impl Game {
             enemy_spawns,
             tick: 0,
         })
+    }
+    // SplitMix64. State is part of the save, so restoring a battle does not reroll crates.
+    fn random_index(&mut self, n:usize)->usize{
+        let n=n as u64;
+        let ceiling=u64::MAX-u64::MAX%n;
+        loop {
+            self.rng_state=self.rng_state.wrapping_add(0x9E3779B97F4A7C15);
+            let mut z=self.rng_state;
+            z=(z^(z>>30)).wrapping_mul(0xBF58476D1CE4E5B9);
+            z=(z^(z>>27)).wrapping_mul(0x94D049BB133111EB);
+            z^=z>>31;
+            if z<ceiling{return (z%n) as usize;}
+        }
+    }
+    fn drop_pickup(&mut self) {
+        let candidates:Vec<_>=(0..=H-map::FOOTPRINT).flat_map(|y|(0..=W-map::FOOTPRINT).map(move|x|(x,y)))
+            .filter(|&c|self.clear(map::anchor(c)) && !self.pickups.iter().any(|p|map::overlaps(map::anchor(p.cell),map::anchor(c))))
+            .collect();
+        if candidates.is_empty(){return;}
+        let cell=candidates[self.random_index(candidates.len())];
+        let kind=TankKind::ALL[self.random_index(TankKind::ALL.len())];
+        self.pickups.push(Pickup{cell,kind});
+    }
+    fn collect_pickups(&mut self){
+        for pickup in std::mem::take(&mut self.pickups){
+            let pos=map::anchor(pickup.cell);
+            let within=|t:&Tank|{let p=t.center();p.x>=pos.0 as f32&&p.x<(pos.0+HULL) as f32&&p.y>=pos.1 as f32&&p.y<(pos.1+HULL) as f32};
+            if let Some(t)=self.player.as_mut().filter(|t|within(t)){
+                t.transform(pickup.kind);self.kind=pickup.kind;self.last_player_change=Some((pickup.kind,self.tick));
+            }else if let Some(t)=self.allies.iter_mut().find(|t|within(t)){
+                t.transform(pickup.kind);
+            }else if let Some(t)=self.enemies.iter_mut().find(|t|within(t)){
+                t.transform(pickup.kind);
+            }else{self.pickups.push(pickup);}
+        }
     }
     pub fn tick(&self) -> u64 {
         self.tick
@@ -278,8 +333,8 @@ impl Game {
         }
         self.ally_count = count;
         self.allies.clear();
-        let mut candidates: Vec<_> = (0..H - 1)
-            .flat_map(|y| (0..W - 1).map(move |x| (x, y)))
+        let mut candidates: Vec<_> = (0..=H - map::FOOTPRINT)
+            .flat_map(|y| (0..=W - map::FOOTPRINT).map(move |x| (x, y)))
             .collect();
         candidates.sort_by_key(|&(x, y)| {
             x.abs_diff(self.player_spawn.0) + y.abs_diff(self.player_spawn.1)
@@ -367,6 +422,9 @@ impl Game {
         if self.player.as_ref().is_some_and(|t| t.kind != self.kind) {
             return Err("Active tank mismatch".into());
         }
+        if self.pickups.len()>100 || self.pickups.iter().any(|p|p.cell.0>W-map::FOOTPRINT||p.cell.1>H-map::FOOTPRINT||!self.map.fits(map::anchor(p.cell),false)){
+            return Err("Invalid saved transformation crate".into());
+        }
         if self.bullets.len() > 10000
             || self.bullets.iter().any(|b| {
                 cell_at(b.pos).is_none()
@@ -400,6 +458,7 @@ impl Game {
                 dir: t.dir,
                 friendly,
                 damage: t.kind.specs().damage,
+                siege: t.kind.specs().siege,
                 speed: t.kind.specs().projectile_speed,
             });
             let reload = t.kind.specs().reload;
@@ -416,6 +475,7 @@ impl Game {
             map,
             hostiles,
             player,
+            pickups,
             mode,
             friendly,
             tick,
@@ -464,8 +524,9 @@ impl Game {
                 }
                 let hq = Dir::ALL.into_iter().find(|&dir| {
                     let (dx, dy) = dir.delta();
-                    let k = if dx > 0 || dy > 0 { 2 } else { 1 };
-                    map::offset(c, dx * k, dy * k)
+                    let k = if dx > 0 || dy > 0 { map::FOOTPRINT as i32 } else { 1 };
+                    let mid=(map::FOOTPRINT/2) as i32;
+                    map::offset(c, dx*k+dy.abs()*mid, dy*k+dx.abs()*mid)
                         .is_some_and(|n| knowledge.tile(n) == Some(Tile::Base))
                 });
                 if !friendly && (mode == Ai::Assault || (mode == Ai::Sweep && tick % 600 < 180)) {
@@ -479,10 +540,13 @@ impl Game {
                 }
                 if tick % 12 == (i as u64) % 12 || tick == 1 {
                     knowledge.visit(c);
+                    let visible_pickup=pickups.iter().filter(|p|{
+                        let a=map::anchor(p.cell);let center=vec2((a.0+HULL/2) as f32,(a.1+HULL/2) as f32);
+                        ai::in_cone(t,center)&&ai::visible(map,t.center(),center,false)
+                    }).min_by_key(|p|p.cell.0.abs_diff(c.0)+p.cell.1.abs_diff(c.1)).map(|p|p.cell);
                     if let Some(n) = knowledge.plan(
                         c,
-                        mode,
-                        friendly,
+                        ai::PlanPolicy{mode,friendly,siege:t.kind.specs().siege,pickup:visible_pickup},
                         &reserved,
                         tick,
                         i + (tick / 120) as usize,
@@ -538,8 +602,8 @@ impl Game {
                                 let tile = map.get(c);
                                 if tile.blocks_tank() {
                                     knowledge.learn(c, tile, tick);
-                                    brick |= tile == Tile::Brick;
-                                    solid |= matches!(tile, Tile::Steel | Tile::Water);
+                                    brick |= tile.can_demolish(t.kind.specs().siege);
+                                    solid |= tile!=Tile::Base&&!tile.can_demolish(t.kind.specs().siege);
                                     hq |= tile == Tile::Base;
                                 }
                             }
@@ -578,7 +642,7 @@ impl Game {
                             } else {
                                 t.pos.1 / UNIT
                             };
-                            if x >= 0 && y >= 0 && x < (W - 1) as i32 && y < (H - 1) as i32 {
+                            if x >= 0 && y >= 0 && x < (W - map::FOOTPRINT + 1) as i32 && y < (H - map::FOOTPRINT + 1) as i32 {
                                 t.target = Some((x as usize, y as usize));
                             }
                         }
@@ -682,6 +746,7 @@ impl Game {
                 map: &self.map,
                 hostiles: &friendly,
                 player: None,
+                pickups: &self.pickups,
                 mode: self.ai,
                 friendly: false,
                 tick: self.tick,
@@ -696,11 +761,14 @@ impl Game {
                 map: &self.map,
                 hostiles: &hostiles,
                 player: player_pos,
+                pickups: &self.pickups,
                 mode: self.ai,
                 friendly: true,
                 tick: self.tick,
             },
         );
+        self.collect_pickups();
+        let mut drops=0usize;
         let mut survivors = Vec::with_capacity(self.bullets.len());
         for mut b in std::mem::take(&mut self.bullets) {
             let mut travel = b.speed as f32 / 120.;
@@ -715,10 +783,13 @@ impl Game {
                 }
                 let d = b.dir.vec();
                 let side = vec2(-d.y, d.x) * 3.;
-                let cells = [b.pos, b.pos + side, b.pos - side]
+                let mut cells = [b.pos, b.pos + side, b.pos - side]
                     .into_iter()
                     .filter_map(cell_at)
                     .collect::<Vec<_>>();
+                // A shell may sample the same cell several times, but damages it only once.
+                cells.sort_unstable();
+                cells.dedup();
                 let memory = if b.friendly {
                     &mut self.allied_knowledge
                 } else {
@@ -740,17 +811,12 @@ impl Game {
                 }
                 let mut blocked = false;
                 for c in cells {
-                    match self.map.get(c) {
-                        Tile::Brick => {
-                            self.map.set(c, Tile::Floor);
-                            memory.learn(c, Tile::Floor, self.tick);
-                            blocked = true;
-                        }
-                        Tile::Steel => {
-                            memory.learn(c, Tile::Steel, self.tick);
-                            blocked = true;
-                        }
-                        _ => {}
+                    let tile=self.map.get(c);
+                    if tile.is_wall(){
+                        let next=tile.after_hit(b.siege);
+                        self.map.set(c,next);
+                        memory.learn(c,next,self.tick);
+                        blocked=true;
                     }
                 }
                 if blocked {
@@ -766,6 +832,7 @@ impl Game {
                             let e = self.enemies.remove(i);
                             self.kills += 1;
                             if b.friendly {
+                                drops+=1;
                                 self.earned += e.kind.specs().bounty;
                                 self.credits = self.credits.saturating_add(e.kind.specs().bounty);
                             }
@@ -828,6 +895,7 @@ impl Game {
             }
         }
         self.bullets = survivors;
+        for _ in 0..drops{self.drop_pickup();}
         let mut dead = vec![false; self.bullets.len()];
         for i in 0..self.bullets.len() {
             if dead[i] {
@@ -896,20 +964,19 @@ mod tests {
         assert!(g.player.as_ref().unwrap().pos.1 < q.1);
     }
     #[test]
-    fn brick_destroyed() {
+    fn brick_degrades_on_each_shot() {
         let mut g = game();
         let c = (4, 4);
         g.map.set(c, Tile::Brick);
         let p = map::anchor(c);
-        g.bullets.push(Bullet {
-            pos: vec2(p.0 as f32 + 8., p.1 as f32 + 8.),
-            dir: Dir::Right,
-            friendly: true,
-            damage: 1,
-            speed: 360,
-        });
-        g.update(Input::default(), STEP);
-        assert_eq!(g.map.get(c), Tile::Floor);
+        for expected in [Tile::BrickDamaged,Tile::BrickCritical,Tile::Floor]{
+            g.bullets.push(Bullet {
+                pos: vec2(p.0 as f32 + 8., p.1 as f32 + 8.),
+                dir: Dir::Right, friendly:true, damage:1,siege:false,speed:360,
+            });
+            g.update(Input::default(), STEP);
+            assert_eq!(g.map.get(c), expected);
+        }
     }
     #[test]
     fn base_loss() {
@@ -920,6 +987,7 @@ mod tests {
             dir: Dir::Up,
             friendly: false,
             damage: 1,
+            siege: false,
             speed: 360,
         });
         g.update(Input::default(), STEP);
@@ -982,6 +1050,7 @@ fn destroyed_upgrade_falls_back_to_standard() {
         dir: Dir::Right,
         friendly: false,
         damage: 2,
+            siege: false,
         speed: 360,
     });
     g.update(Input::default(), STEP);
@@ -1002,6 +1071,7 @@ fn projectile_speeds_differ() {
         dir: Dir::Right,
         friendly: true,
         damage: 1,
+            siege: false,
         speed: 360,
     });
     g.bullets.push(Bullet {
@@ -1009,6 +1079,7 @@ fn projectile_speeds_differ() {
         dir: Dir::Right,
         friendly: true,
         damage: 1,
+            siege: false,
         speed: 480,
     });
     g.update(Input::default(), STEP);
@@ -1028,6 +1099,7 @@ fn friendly_fire_option() {
         dir: Dir::Right,
         friendly: true,
         damage: 1,
+            siege: false,
         speed: 360,
     });
     g.update(Input::default(), STEP);
@@ -1039,6 +1111,7 @@ fn friendly_fire_option() {
         dir: Dir::Right,
         friendly: true,
         damage: 1,
+            siege: false,
         speed: 360,
     });
     g.update(Input::default(), STEP);
@@ -1109,3 +1182,26 @@ fn fog_visibility_uses_current_detection() {
     g.player.as_mut().unwrap().dir = Dir::Down;
     assert!(!g.tank_visible(&enemy, false, true, false));
 }
+
+#[cfg(test)]
+#[test]
+fn siege_is_not_the_same_as_tank_damage(){
+    let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();let c=(4,4);let p=map::anchor(c);g.map.set(c,Tile::Reinforced);
+    for (siege,expected) in [(false,Tile::Reinforced),(true,Tile::ReinforcedDamaged),(true,Tile::ReinforcedCritical),(true,Tile::Floor)]{
+        g.bullets.push(Bullet{pos:vec2(p.0 as f32+8.,p.1 as f32+8.),dir:Dir::Right,friendly:true,damage:2,siege,speed:360});g.update(Input::default(),STEP);assert_eq!(g.map.get(c),expected);
+    }
+}
+#[cfg(test)]
+#[test]
+fn mystery_crates_transform_both_sides_and_survive_save(){
+    let mut g=Game::new(Map::default_map(),TankKind::Heavy).unwrap();
+    let p=g.player_spawn;g.pickups.push(Pickup{cell:p,kind:TankKind::Standard});g.collect_pickups();assert_eq!(g.kind,TankKind::Standard);assert_eq!(g.player.as_ref().unwrap().hp,2);
+    g.update(Input::default(),STEP);let pos=g.enemies[0].pos;let cell=((pos.0/UNIT) as usize,(pos.1/UNIT) as usize);
+    g.pickups.push(Pickup{cell,kind:TankKind::Assault});g.collect_pickups();assert_eq!(g.enemies[0].kind,TankKind::Assault);
+    g.drop_pickup();assert_eq!(g.pickups.len(),1);
+    let json=serde_json::to_string(&g).unwrap();let mut restored:Game=serde_json::from_str(&json).unwrap();restored.restore().unwrap();assert_eq!(json,serde_json::to_string(&restored).unwrap());
+    g.drop_pickup();restored.drop_pickup();assert_eq!(serde_json::to_string(&g).unwrap(),serde_json::to_string(&restored).unwrap());
+}
+#[cfg(test)]
+#[test]
+fn all_tank_types_can_be_rolled(){let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();g.rng_state=123;let mut counts=[0;4];for _ in 0..4000{counts[g.random_index(4)]+=1;}assert!(counts.iter().all(|&n|(850..1150).contains(&n)));}

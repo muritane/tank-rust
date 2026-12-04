@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased / v0.4
+## Unreleased / v0.5
+
+- 3×3 tank, HQ, spawn and mystery crate footprints (54 pixels).
+- Three damage stages for brick and reinforced walls; distinct ordinary and siege cannons.
+- Random vehicle transformations available to both teams; uniform outcomes, persistent RNG and pickups.
+- Updated maps, editor palette, garage and AI pathfinding; v4 level format with legacy map conversion.
+- New battle save version (old 2×2 live snapshots are not compatible).
+
+## v0.4
 
 - Address reported Clippy diagnostics; group team AI inputs into a context struct.
 - Optional line-of-sight-only opposing tank rendering in either fog perspective.

@@ -12,6 +12,7 @@ pub struct Specs {
     pub speed: u32, // integer pixels per second
     pub hp: u8,
     pub damage: u8,
+    pub siege: bool, // separate from damage against tanks
     pub projectile_speed: u32,
     pub reload: u32, // simulation ticks at 120 Hz
     pub price: u32,
@@ -44,6 +45,7 @@ impl TankKind {
                 speed: 132,
                 hp: 2,
                 damage: 1,
+                siege: false,
                 projectile_speed: 360,
                 reload: 40,
                 price: 0,
@@ -53,6 +55,7 @@ impl TankKind {
                 speed: 180,
                 hp: 1,
                 damage: 1,
+                siege: false,
                 projectile_speed: 480,
                 reload: 31,
                 price: 150,
@@ -62,6 +65,7 @@ impl TankKind {
                 speed: 84,
                 hp: 4,
                 damage: 2,
+                siege: false,
                 projectile_speed: 300,
                 reload: 65,
                 price: 350,
@@ -71,6 +75,7 @@ impl TankKind {
                 speed: 108,
                 hp: 2,
                 damage: 2,
+                siege: true,
                 projectile_speed: 540,
                 reload: 28,
                 price: 500,

@@ -62,7 +62,7 @@ impl Session {
             TankKind::Standard,
         )?;
         Ok(Self {
-            version: 1,
+            version: 2,
             name,
             levels,
             index: 0,
@@ -102,8 +102,12 @@ impl Session {
         if bytes.len() > 16 * 1024 * 1024 {
             return Err("Save exceeds 16 MiB".into());
         }
-        let mut s: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if s.version != 1
+        let value:serde_json::Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
+        if value.get("version").and_then(serde_json::Value::as_u64)!=Some(2){
+            return Err("Old battle saves use 2x2 tanks and cannot be resumed in v0.5. Start a new campaign; old map layouts can be opened in the editor.".into());
+        }
+        let mut s: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        if s.version != 2
             || s.levels.is_empty()
             || s.levels.len() > 100
             || s.index >= s.levels.len()
