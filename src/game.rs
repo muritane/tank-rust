@@ -52,6 +52,8 @@ pub struct Tank {
     pub kind: TankKind,
     pub hp: u8,
     pub shield: u32,
+    #[serde(default)] pub tread_distance: u32,
+    #[serde(default)] pub muzzle_flash: u32,
     cooldown: u32,
     carry: u32,
     pub target: Option<Cell>,
@@ -68,6 +70,8 @@ impl Tank {
             kind,
             hp: kind.specs().hp,
             shield: 0,
+            tread_distance: 0,
+            muzzle_flash: 0,
             cooldown: 0,
             carry: 0,
             target: None,
@@ -90,6 +94,10 @@ impl Tank {
     fn timers(&mut self) {
         self.cooldown = self.cooldown.saturating_sub(1);
         self.shield = self.shield.saturating_sub(1);
+        self.muzzle_flash=self.muzzle_flash.saturating_sub(1);
+    }
+    pub fn reload_fraction(&self)->f32{
+        1.-(self.cooldown as f32/self.kind.specs().reload as f32).clamp(0.,1.)
     }
     fn budget(&mut self, enemy: bool) -> i32 {
         let speed = self.kind.specs().speed;
@@ -106,6 +114,7 @@ impl Tank {
                 break;
             }
             self.pos = p;
+            self.tread_distance=self.tread_distance.wrapping_add(1);
         }
     }
 }
@@ -167,11 +176,20 @@ pub struct Input {
     pub dir: Option<Dir>,
     pub fire: bool,
 }
-/// A mystery vehicle crate; the result is rolled at spawn and saved, but hidden in the UI.
+/// A mystery vehicle crate; the result is rolled at spawn and saved.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Pickup {
     pub cell: Cell,
     pub kind: TankKind,
+}
+// Ephemeral rendering events: never influence gameplay or the pickup RNG.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum FxKind { Spark, Blast, Spawn, Transform }
+#[derive(Clone,Copy,Debug)]
+pub struct Fx { pub pos:Vec2, pub kind:FxKind, pub born:u64 }
+impl Fx {
+    pub fn duration(self)->u64{match self.kind{FxKind::Spark=>18,FxKind::Blast=>84,FxKind::Spawn=>48,FxKind::Transform=>48}}
+    pub fn progress(self,tick:u64)->f32{(tick.saturating_sub(self.born) as f32/self.duration() as f32).clamp(0.,1.)}
 }
 #[derive(Serialize, Deserialize)]
 pub struct Game {
@@ -180,6 +198,7 @@ pub struct Game {
     pub player: Option<Tank>,
     pub enemies: Vec<Tank>,
     pub bullets: Vec<Bullet>,
+    #[serde(skip)] pub effects:Vec<Fx>,
     pub pickups: Vec<Pickup>,
     pub last_player_change: Option<(TankKind,u64)>,
     rng_state: u64,
@@ -232,6 +251,7 @@ impl Game {
             player: Some(p),
             enemies: vec![],
             bullets: vec![],
+            effects:vec![],
             pickups: vec![],
             last_player_change: None,
             rng_state: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64,
@@ -285,10 +305,13 @@ impl Game {
             let within=|t:&Tank|{let p=t.center();p.x>=pos.0 as f32&&p.x<(pos.0+HULL) as f32&&p.y>=pos.1 as f32&&p.y<(pos.1+HULL) as f32};
             if let Some(t)=self.player.as_mut().filter(|t|within(t)){
                 t.transform(pickup.kind);self.kind=pickup.kind;self.last_player_change=Some((pickup.kind,self.tick));
+                self.effects.push(Fx{pos:t.center(),kind:FxKind::Transform,born:self.tick});
             }else if let Some(t)=self.allies.iter_mut().find(|t|within(t)){
                 t.transform(pickup.kind);
+                self.effects.push(Fx{pos:t.center(),kind:FxKind::Transform,born:self.tick});
             }else if let Some(t)=self.enemies.iter_mut().find(|t|within(t)){
                 t.transform(pickup.kind);
+                self.effects.push(Fx{pos:t.center(),kind:FxKind::Transform,born:self.tick});
             }else{self.pickups.push(pickup);}
         }
     }
@@ -466,6 +489,7 @@ impl Game {
             });
             let reload = t.kind.specs().reload;
             t.cooldown = if friendly { reload } else { reload * 2 };
+            t.muzzle_flash=7;
         }
     }
     fn drive_team(
@@ -662,6 +686,7 @@ impl Game {
             return;
         }
         self.tick = self.tick.wrapping_add(1);
+        self.effects.retain(|fx|self.tick.saturating_sub(fx.born)<fx.duration());
         self.spawn_timer = self.spawn_timer.saturating_sub(1);
         self.respawn = self.respawn.saturating_sub(1);
         if self.player.is_none()
@@ -671,6 +696,7 @@ impl Game {
         {
             let mut p = Tank::new(self.player_spawn, Dir::Up, self.kind);
             p.shield = 240;
+            self.effects.push(Fx{pos:p.center(),kind:FxKind::Spawn,born:self.tick});
             self.player = Some(p);
         }
         if self.spawned < self.total_enemies
@@ -682,8 +708,9 @@ impl Game {
                 .map(|i| self.enemy_spawns[(i + self.spawned) % n])
                 .find(|&c| self.clear(map::anchor(c)))
             {
-                self.enemies
-                    .push(Tank::new(c, Dir::Down, self.map.roster[self.spawned]));
+                let t=Tank::new(c,Dir::Down,self.map.roster[self.spawned]);
+                self.effects.push(Fx{pos:t.center(),kind:FxKind::Spawn,born:self.tick});
+                self.enemies.push(t);
                 self.spawned += 1;
                 self.spawn_timer = 144;
             }
@@ -805,6 +832,7 @@ impl Game {
                     if !b.friendly || self.friendly_fire {
                         self.base_alive = false;
                         self.status = Status::Lost;
+                        if let Some(c)=self.map.find(Tile::Base).first(){let(x,y)=map::anchor(*c);self.effects.push(Fx{pos:vec2((x+HULL/2)as f32,(y+HULL/2)as f32),kind:FxKind::Blast,born:self.tick});}
                         for c in self.map.find(Tile::Base) {
                             self.map.set(c, Tile::Floor);
                         }
@@ -831,6 +859,7 @@ impl Game {
                         e.hp = e.hp.saturating_sub(b.damage);
                         if e.hp == 0 {
                             let e = self.enemies.remove(i);
+                            self.effects.push(Fx{pos:e.center(),kind:FxKind::Blast,born:self.tick});
                             self.kills += 1;
                             if b.friendly {
                                 drops+=1;
@@ -854,7 +883,8 @@ impl Game {
                             a.hp = a.hp.saturating_sub(b.damage);
                         }
                         if a.hp == 0 {
-                            self.allies.remove(i);
+                            let a=self.allies.remove(i);
+                            self.effects.push(Fx{pos:a.center(),kind:FxKind::Blast,born:self.tick});
                         }
                     }
                     if !b.friendly {
@@ -873,7 +903,7 @@ impl Game {
                             }
                         }
                         if self.player.as_ref().is_some_and(|p| p.hp == 0) {
-                            self.player = None;
+                            if let Some(p)=self.player.take(){self.effects.push(Fx{pos:p.center(),kind:FxKind::Blast,born:self.tick});}
                             self.kind = TankKind::Standard;
                             self.lives -= 1;
                             self.respawn = 120;
@@ -893,6 +923,8 @@ impl Game {
             }
             if !stopped {
                 survivors.push(b);
+            }else if cell_at(b.pos).is_some(){
+                self.effects.push(Fx{pos:b.pos,kind:FxKind::Spark,born:self.tick});
             }
         }
         self.bullets = survivors;
@@ -909,6 +941,7 @@ impl Game {
                 {
                     dead[i] = true;
                     dead[j] = true;
+                    self.effects.push(Fx{pos:(self.bullets[i].pos+self.bullets[j].pos)*0.5,kind:FxKind::Spark,born:self.tick});
                     break;
                 }
             }
@@ -1223,4 +1256,21 @@ fn enemy_kill_drops_one_crate(){
     let c=g.pickups[0].cell;
     assert!(g.map.fits(map::anchor(c),false));
     assert_eq!(g.credits,TankKind::Standard.specs().bounty);
+}
+
+#[cfg(test)]
+#[test]
+fn cosmetics_do_not_change_battle_save(){
+    let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();
+    let before=serde_json::to_string(&g).unwrap();
+    g.effects.push(Fx{pos:vec2(50.,50.),kind:FxKind::Blast,born:0});
+    assert_eq!(before,serde_json::to_string(&g).unwrap());
+    let restored:Game=serde_json::from_str(&before).unwrap();assert!(restored.effects.is_empty());
+}
+#[cfg(test)]
+#[test]
+fn shot_and_movement_drive_cosmetics(){
+    let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();
+    g.update(Input{dir:Some(Dir::Right),fire:true},STEP);
+    let t=g.player.as_ref().unwrap();assert!(t.tread_distance>0);assert!(t.muzzle_flash>0);assert_eq!(t.reload_fraction(),0.);
 }

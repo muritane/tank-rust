@@ -11,6 +11,12 @@ Install stable Rust from https://rustup.rs/. On Windows, use the MSVC toolchain 
 
     cargo run --release
 
+## Visuals (v0.6)
+
+The original graphical style is a target, but the supplied [video](https://www.youtube.com/watch?v=iLO0OyuYhis) and archived screenshots could not be retrieved in the authoring environment. This is original retro artwork, not a reconstruction of verified individual pixels. See [visual design notes](docs/VISUALS.md).
+
+The new renderer uses one generated nearest-filtered sprite atlas with 32×32 source artwork: four vehicle silhouettes, two team palettes, three animated tread frames, wall damage stages, steel, foliage, water frames and a command bunker. All sprite art is generated from Rust code and needs no external files. Forest canopy overlays vehicles. Shells, flashes, hit sparks, explosions, spawn and transformation effects use the existing fixed-step timing. Garage cards show the same tank graphics as the battlefield and pickups. The HUD shows shell type and reload readiness; ammunition is still unlimited (no gameplay balance change). The current campaign/map format and all simulation rules remain unchanged. Temporary particle effects are not saved; track/muzzle animation state has backward-compatible defaults.
+
 ## Campaign
 
 The main menu offers Continue, New Game (two bundled sequential missions), Open Campaign File, Load Saved Game, Settings, Map Editor and Exit. Continue resumes the in-memory campaign or opens a saved game if none is loaded. Battles and restored saves start paused. New Game replaces the current session; save it first if needed.

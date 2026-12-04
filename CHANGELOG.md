@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased / v0.5
+## Unreleased / v0.6
+
+- Original retro sprite atlas with distinct tank hulls/turrets, moving treads, animated water, textured terrain and damage states.
+- Muzzle flash, directional shell graphics, impact sparks, explosions, smoke, spawn and transformation rings.
+- Refined beveled UI, garage vehicle previews and ammunition/reload indicators.
+- Cosmetics follow simulation ticks; no engine migration or gameplay balance changes.
+
+## v0.5
 
 - Terrain units are horizontal 3×1, vertical 1×3 or square 3×3 segments with atomic damage and erasing; map format v5.
 - Reveal the replacement tank in pickups by default; optional hidden mode, persisted in saves.
