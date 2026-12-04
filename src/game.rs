@@ -812,15 +812,13 @@ impl Game {
                     stopped = true;
                     break;
                 }
-                let mut blocked = false;
-                for c in cells {
-                    let tile=self.map.get(c);
-                    if tile.is_wall(){
-                        let next=tile.after_hit(b.siege);
-                        self.map.set(c,next);
-                        memory.learn(c,next,self.tick);
-                        blocked=true;
-                    }
+                // Multiple ray samples may touch the same wall unit. Damage it once.
+                let mut walls:Vec<_>=cells.into_iter().filter(|&c|self.map.get(c).is_wall())
+                    .map(|c|self.map.segment_at(c).map_or(c,|s|s.origin)).collect();
+                walls.sort_unstable();walls.dedup();
+                let blocked=!walls.is_empty();
+                for c in walls{
+                    for (n,next) in self.map.hit_wall(c,b.siege){memory.learn(n,next,self.tick);}
                 }
                 if blocked {
                     stopped = true;
@@ -970,7 +968,7 @@ mod tests {
     fn brick_degrades_on_each_shot() {
         let mut g = game();
         let c = (4, 4);
-        g.map.set(c, Tile::Brick);
+        g.map.paint(c, Tile::Brick, map::Shape::Horizontal);
         let p = map::anchor(c);
         for expected in [Tile::BrickDamaged,Tile::BrickCritical,Tile::Floor]{
             g.bullets.push(Bullet {
@@ -1189,7 +1187,7 @@ fn fog_visibility_uses_current_detection() {
 #[cfg(test)]
 #[test]
 fn siege_is_not_the_same_as_tank_damage(){
-    let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();let c=(4,4);let p=map::anchor(c);g.map.set(c,Tile::Reinforced);
+    let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();let c=(4,4);let p=map::anchor(c);g.map.paint(c,Tile::Reinforced,map::Shape::Horizontal);
     for (siege,expected) in [(false,Tile::Reinforced),(true,Tile::ReinforcedDamaged),(true,Tile::ReinforcedCritical),(true,Tile::Floor)]{
         g.bullets.push(Bullet{pos:vec2(p.0 as f32+8.,p.1 as f32+8.),dir:Dir::Right,friendly:true,damage:2,siege,speed:360});g.update(Input::default(),STEP);assert_eq!(g.map.get(c),expected);
     }

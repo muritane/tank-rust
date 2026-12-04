@@ -122,20 +122,44 @@ impl Tile {
         })
     }
 }
+/// Terrain building units; internal collision still works on individual 18px cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape { Horizontal, Vertical, Square }
+impl Shape {
+    pub fn size(self)->(usize,usize){match self{Self::Horizontal=>(3,1),Self::Vertical=>(1,3),Self::Square=>(3,3)}}
+    pub fn code(self)->char{match self{Self::Horizontal=>'H',Self::Vertical=>'V',Self::Square=>'S'}}
+    fn parse(s:&str)->Option<Self>{match s{"H"=>Some(Self::Horizontal),"V"=>Some(Self::Vertical),"S"=>Some(Self::Square),_=>None}}
+    pub fn label(self)->&'static str{match self{Self::Horizontal=>"3 x 1",Self::Vertical=>"1 x 3",Self::Square=>"3 x 3"}}
+    pub fn next(self)->Self{match self{Self::Horizontal=>Self::Vertical,Self::Vertical=>Self::Square,Self::Square=>Self::Horizontal}}
+    pub fn snap(self,c:Cell)->Cell{let(w,h)=self.size();(c.0/w*w,c.1/h*h)}
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Segment { pub origin:Cell,pub shape:Shape }
+impl Segment {
+    pub fn in_bounds(self)->bool{let(w,h)=self.shape.size();self.origin.0<=W-w&&self.origin.1<=H-h}
+    pub fn cells(self)->impl Iterator<Item=Cell>{
+        let(x,y)=self.origin;let(w,h)=self.shape.size();
+        (y..y+h).flat_map(move|yy|(x..x+w).map(move|xx|(xx,yy)))
+    }
+    pub fn contains(self,(x,y):Cell)->bool{let(w,h)=self.shape.size();x>=self.origin.0&&x-self.origin.0<w&&y>=self.origin.1&&y-self.origin.1<h}
+}
+fn terrain(t:Tile)->bool{t.is_wall()||matches!(t,Tile::Water|Tile::Forest)}
 #[derive(Clone, Debug)]
 pub struct Map {
     tiles: [[Tile; W]; H],
+    pub segments:Vec<Segment>,
     pub roster: Vec<TankKind>,
     pub victory_bonus: u32,
 }
 impl Map {
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut lines = text.lines();
-        let legacy = match lines.next() {
-            Some("TANK-RUST 2") => true,
-            Some("TANK-RUST 3") => true,
-            Some("TANK-RUST 4") => false,
-            _ => return Err("Expected TANK-RUST 2, 3 or 4 map".into()),
+        let version = match lines.next() {
+            Some("TANK-RUST 2") => 2,
+            Some("TANK-RUST 3") => 3,
+            Some("TANK-RUST 4") => 4,
+            Some("TANK-RUST 5") => 5,
+            _ => return Err("Expected TANK-RUST 2, 3, 4 or 5 map".into()),
         };
         let roster_line = lines
             .next()
@@ -155,12 +179,14 @@ impl Map {
         if victory_bonus > 1_000_000 {
             return Err("Victory bonus exceeds 1000000".into());
         }
+        let segment_line=if version==5{Some(lines.next().and_then(|s|s.strip_prefix("segments=")).ok_or("Missing segments= line")?)}else{None};
         let rows: Vec<_> = lines.collect();
         if rows.len() != H {
             return Err(format!("Expected {H} terrain rows, found {}", rows.len()));
         }
         let mut map = Self {
             tiles: [[Tile::Floor; W]; H],
+            segments:Vec::new(),
             roster,
             victory_bonus,
         };
@@ -173,7 +199,7 @@ impl Map {
                     .ok_or_else(|| format!("Unknown tile '{ch}' at {},{}", x + 1, y + 1))?;
             }
         }
-        if legacy {
+        if version<4 {
             // Migrate only level layouts, not live game snapshots. Preserve anchor types,
             // clamp edge anchors inward and clear the enlarged object footprint.
             let mut objects=Vec::new();
@@ -192,7 +218,62 @@ impl Map {
                 map.set(at,tile);
             }
         }
+        if let Some(line)=segment_line{
+            for entry in line.split(',').filter(|s|!s.is_empty()){
+                let fields:Vec<_>=entry.split(':').collect();
+                if fields.len()!=3{return Err("Expected x:y:H/V/S segment descriptor".into());}
+                let x=fields[0].parse::<usize>().map_err(|_|"Invalid segment x")?;
+                let y=fields[1].parse::<usize>().map_err(|_|"Invalid segment y")?;
+                let shape=Shape::parse(fields[2]).ok_or("Invalid segment shape")?;
+                map.segments.push(Segment{origin:(x,y),shape});
+            }
+            map.validate_segments()?;
+        }else{
+            map.migrate_segments();
+        }
         Ok(map)
+    }
+    fn validate_segments(&self)->Result<(),String>{
+        let mut covered=[[false;W];H];
+        for &s in &self.segments{
+            if !s.in_bounds(){return Err("Terrain segment is outside map".into());}
+            let tile=self.raw(s.origin);
+            if !terrain(tile){return Err("Terrain segment must contain terrain".into());}
+            for(x,y)in s.cells(){
+                if covered[y][x]||self.raw((x,y))!=tile||self.object_at((x,y)).is_some(){
+                    return Err("Overlapping, inconsistent or obstructed terrain segment".into());
+                }
+                covered[y][x]=true;
+            }
+        }
+        for(y,row)in covered.iter().enumerate(){for(x,&is_covered)in row.iter().enumerate(){
+            if terrain(self.raw((x,y)))!=is_covered{return Err("Terrain outside a 3-cell segment".into());}
+        }}
+        Ok(())
+    }
+    /// Older cell maps are converted deterministically: keep exact rectangles first,
+    /// then extend remnants into free ground when possible; discard unfit remnants.
+    fn migrate_segments(&mut self){
+        let original=self.tiles;
+        for(y,row)in original.iter().enumerate(){for(x,&t)in row.iter().enumerate(){if terrain(t){self.set((x,y),Tile::Floor);}}}
+        for exact in [true,false]{
+            for(y,row)in original.iter().enumerate(){for(x,&t)in row.iter().enumerate(){
+                if !terrain(t)||self.segment_at((x,y)).is_some()||self.object_at((x,y)).is_some(){continue;}
+                let mut selected=None;
+                'shapes:for shape in [Shape::Square,Shape::Horizontal,Shape::Vertical]{
+                    let(w,h)=shape.size();
+                    for oy in y.saturating_sub(h-1)..=y{
+                        for ox in x.saturating_sub(w-1)..=x{
+                            let s=Segment{origin:(ox,oy),shape};
+                            if s.in_bounds()&&s.cells().all(|(xx,yy)|self.raw((xx,yy))==Tile::Floor&&self.object_at((xx,yy)).is_none()&&(original[yy][xx]==t||(!exact&&original[yy][xx]==Tile::Floor))){
+                                selected=Some(s);break 'shapes;
+                            }
+                        }
+                    }
+                }
+                if let Some(s)=selected{for n in s.cells(){self.set(n,t);}self.segments.push(s);}
+            }}
+        }
     }
     pub fn parse_roster(s: &str) -> Result<Vec<TankKind>, String> {
         let mut out = Vec::new();
@@ -237,12 +318,8 @@ impl Map {
         Self::parse(DEFAULT_MAP).expect("bundled map must parse")
     }
     pub fn get(&self, c: Cell) -> Tile {
-        for y in c.1.saturating_sub(FOOTPRINT - 1)..=c.1 {
-            for x in c.0.saturating_sub(FOOTPRINT - 1)..=c.0 {
-                if self.tiles[y][x] == Tile::Base {
-                    return Tile::Base;
-                }
-            }
+        for row in &self.tiles[c.1.saturating_sub(FOOTPRINT-1)..=c.1] {
+            if row[c.0.saturating_sub(FOOTPRINT-1)..=c.0].contains(&Tile::Base){return Tile::Base;}
         }
         self.tiles[c.1][c.0]
     }
@@ -262,30 +339,41 @@ impl Map {
     pub fn set(&mut self, c: Cell, t: Tile) {
         self.tiles[c.1][c.0] = t;
     }
-    pub fn paint(&mut self, c: Cell, t: Tile) {
-        if matches!(t, Tile::Base | Tile::Player | Tile::Enemy) {
-            if c.0 + FOOTPRINT > W || c.1 + FOOTPRINT > H {
-                return;
-            }
-            if matches!(t, Tile::Base | Tile::Player) {
-                for old in self.find(t) {
-                    self.set(old, Tile::Floor);
-                }
-            }
-            for y in c.1..c.1 + FOOTPRINT {
-                for x in c.0..c.0 + FOOTPRINT {
-                    if let Some(old) = self.object_at((x, y)) {
-                        self.set(old, Tile::Floor);
-                    }
-                    self.set((x, y), Tile::Floor);
-                }
-            }
-            self.set(c, t);
-        } else {
-            if let Some(old) = self.object_at(c) {
-                self.set(old, Tile::Floor);
-            }
-            self.set(c, t);
+    pub fn segment_at(&self,c:Cell)->Option<Segment>{
+        self.segments.iter().copied().find(|s|s.contains(c))
+    }
+    fn erase_at(&mut self,c:Cell){
+        if let Some(s)=self.segment_at(c){
+            self.segments.retain(|&other|other!=s);
+            for n in s.cells(){self.set(n,Tile::Floor);}
+        }else if let Some(old)=self.object_at(c){self.set(old,Tile::Floor);}
+        else{self.set(c,Tile::Floor);}
+    }
+    pub fn paint(&mut self,c:Cell,t:Tile,shape:Shape){
+        if t==Tile::Floor{self.erase_at(c);return;}
+        let object=matches!(t,Tile::Base|Tile::Player|Tile::Enemy);
+        let s=Segment{origin:c,shape:if object{Shape::Square}else{shape}};
+        if !s.in_bounds(){return;}
+        if object&&matches!(t,Tile::Base|Tile::Player){for old in self.find(t){self.set(old,Tile::Floor);}}
+        if terrain(t)&&self.segment_at(c)==Some(s)&&self.raw(c)==t{return;}
+        for n in s.cells(){self.erase_at(n);}
+        if object{self.set(c,t);}else if terrain(t){
+            for n in s.cells(){self.set(n,t);}
+            self.segments.push(s);
+        }
+    }
+    /// Hit one complete wall segment. A destroyed unit is removed from the layout.
+    pub fn hit_wall(&mut self,c:Cell,siege:bool)->Vec<(Cell,Tile)>{
+        let t=self.get(c);
+        if !t.is_wall(){return Vec::new();}
+        let next=t.after_hit(siege);
+        if let Some(s)=self.segment_at(c){
+            for n in s.cells(){self.set(n,next);}
+            if next==Tile::Floor{self.segments.retain(|&other|other!=s);}
+            s.cells().map(|n|(n,next)).collect()
+        }else{
+            // Raw cell fixtures are used by low-level collision tests.
+            self.set(c,next);vec![(c,next)]
         }
     }
     pub fn find(&self, t: Tile) -> Vec<Cell> {
@@ -296,9 +384,10 @@ impl Map {
     }
     pub fn encode(&self) -> String {
         let mut s = format!(
-            "TANK-RUST 4\nenemies={}\nbonus={}\n",
+            "TANK-RUST 5\nenemies={}\nbonus={}\nsegments={}\n",
             self.roster_string(),
-            self.victory_bonus
+            self.victory_bonus,
+            self.segments.iter().map(|s|format!("{}:{}:{}",s.origin.0,s.origin.1,s.shape.code())).collect::<Vec<_>>().join(",")
         );
         for row in &self.tiles {
             for t in row {
@@ -367,6 +456,7 @@ impl Map {
         d
     }
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_segments()?;
         let p = self.find(Tile::Player);
         let b = self.find(Tile::Base);
         let e = self.find(Tile::Enemy);
@@ -506,7 +596,7 @@ fn wall_materials_and_roundtrip(){
     let mut reinforced=Tile::Reinforced;assert_eq!(reinforced.after_hit(false),reinforced);
     for expected in [Tile::ReinforcedDamaged,Tile::ReinforcedCritical,Tile::Floor]{reinforced=reinforced.after_hit(true);assert_eq!(reinforced,expected);}
     assert_eq!(Tile::Steel.after_hit(true),Tile::Steel);
-    for tile in [Tile::BrickDamaged,Tile::BrickCritical,Tile::Reinforced,Tile::ReinforcedDamaged,Tile::ReinforcedCritical]{m.set(c,tile);assert_eq!(Map::parse(&m.encode()).unwrap().get(c),tile);}
+    for tile in [Tile::BrickDamaged,Tile::BrickCritical,Tile::Reinforced,Tile::ReinforcedDamaged,Tile::ReinforcedCritical]{m.paint(c,tile,Shape::Horizontal);assert_eq!(Map::parse(&m.encode()).unwrap().get(c),tile);}
 }
 
 #[cfg(test)]
@@ -514,7 +604,27 @@ fn wall_materials_and_roundtrip(){
 fn migrate_v3_anchors_to_three_cells(){
     let mut lines=DEFAULT_MAP.lines().map(str::to_owned).collect::<Vec<_>>();
     lines[0]="TANK-RUST 3".into();
+    lines.remove(3);
     let map=Map::parse(&lines.join("\n")).unwrap();
     assert!(map.validate().is_ok());
-    assert!(map.encode().starts_with("TANK-RUST 4\n"));
+    assert!(map.encode().starts_with("TANK-RUST 5\n"));
+}
+
+#[cfg(test)]
+#[test]
+fn segments_are_atomic_and_roundtrip(){
+    let mut m=Map::default_map();let c=(4,2);
+    m.paint(c,Tile::Brick,Shape::Horizontal);
+    let s=m.segment_at(c).unwrap();
+    assert_eq!(s.cells().count(),3);
+    assert_eq!(m.hit_wall((5,2),false).len(),3);
+    assert!(s.cells().all(|n|m.get(n)==Tile::BrickDamaged));
+    let encoded=m.encode();assert_eq!(Map::parse(&encoded).unwrap().encode(),encoded);
+    m.paint((5,2),Tile::Floor,Shape::Square);
+    assert!(s.cells().all(|n|m.get(n)==Tile::Floor));
+    m.paint((4,2),Tile::Reinforced,Shape::Square);
+    let s=m.segment_at((6,4)).unwrap();assert_eq!(s.cells().count(),9);
+    m.hit_wall((6,4),false);assert!(s.cells().all(|n|m.get(n)==Tile::Reinforced));
+    for _ in 0..3{m.hit_wall((6,4),true);}
+    assert!(s.cells().all(|n|m.get(n)==Tile::Floor));assert!(m.segment_at((6,4)).is_none());
 }

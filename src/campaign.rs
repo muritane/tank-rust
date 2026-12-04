@@ -24,6 +24,8 @@ pub struct Session {
     pub allied_view: bool,
     #[serde(default = "default_show_all_tanks")]
     pub show_all_tanks: bool,
+    #[serde(default = "default_show_all_tanks")]
+    pub reveal_pickups: bool,
 }
 fn default_show_all_tanks() -> bool {
     true
@@ -62,7 +64,7 @@ impl Session {
             TankKind::Standard,
         )?;
         Ok(Self {
-            version: 2,
+            version: 3,
             name,
             levels,
             index: 0,
@@ -71,6 +73,7 @@ impl Session {
             debug: false,
             allied_view: false,
             show_all_tanks: true,
+            reveal_pickups: true,
         })
     }
     pub fn count(&self) -> usize {
@@ -103,11 +106,11 @@ impl Session {
             return Err("Save exceeds 16 MiB".into());
         }
         let value:serde_json::Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
-        if value.get("version").and_then(serde_json::Value::as_u64)!=Some(2){
-            return Err("Old battle saves use 2x2 tanks and cannot be resumed in v0.5. Start a new campaign; old map layouts can be opened in the editor.".into());
+        if value.get("version").and_then(serde_json::Value::as_u64)!=Some(3){
+            return Err("Old battle saves predate segmented terrain. Start a new campaign; old map layouts can be converted in the editor.".into());
         }
         let mut s: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        if s.version != 2
+        if s.version != 3
             || s.levels.is_empty()
             || s.levels.len() > 100
             || s.index >= s.levels.len()

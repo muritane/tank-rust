@@ -6,7 +6,7 @@ mod tank;
 use campaign::Session;
 use game::{Ai, Dir, Game, Input, Status, STEP};
 use macroquad::prelude::*;
-use map::{Map, Tile, CELL, FOOTPRINT, H, HULL, W};
+use map::{Map, Shape, Segment, Tile, CELL, FOOTPRINT, H, HULL, W};
 use rfd::FileDialog;
 use tank::TankKind;
 
@@ -141,6 +141,13 @@ fn map_draw(m: &Map, editor: bool) {
             }
         }
     }
+    for segment in &m.segments{
+        let (x,y)=segment.origin;let (w,h)=segment.shape.size();
+        let tile=m.raw(segment.origin);
+        if editor||tile.is_wall(){
+            draw_rectangle_lines(OX+x as f32*CELL+0.5,OY+y as f32*CELL+0.5,w as f32*CELL-1.,h as f32*CELL-1.,if editor{1.5}else{1.},Color::from_rgba(12,18,19,200));
+        }
+    }
     for (x, y) in m.find(Tile::Base) {
         tile_graphic(
             Tile::Base,
@@ -177,10 +184,9 @@ fn map_draw(m: &Map, editor: bool) {
         MUTED,
     );
 }
-fn tank_draw(t: &game::Tank, friendly: bool) {
-    let p=t.center()+vec2(OX,OY);let d=t.dir.vec();let side=vec2(-d.y,d.x);
-    let scale=HULL as f32/32.;
-    let c = match (t.kind, friendly) {
+fn tank_sprite(p:Vec2,dir:Dir,kind:TankKind,friendly:bool,scale:f32)->Color{
+    let d=dir.vec();let side=vec2(-d.y,d.x);
+    let c = match (kind, friendly) {
         (TankKind::Standard, true) => ACCENT,
         (TankKind::Scout, true) => Color::from_rgba(111, 194, 181, 255),
         (TankKind::Heavy, true) => Color::from_rgba(154, 176, 107, 255),
@@ -203,16 +209,21 @@ fn tank_draw(t: &game::Tank, friendly: bool) {
     let(w,h)=if d.x==0.{(17.*scale,29.*scale)}else{(29.*scale,17.*scale)};
     draw_rectangle(p.x-w/2.,p.y-h/2.,w,h,c);
     draw_rectangle_lines(p.x-w/2.,p.y-h/2.,w,h,scale,BG);
-    let radius=if t.kind==TankKind::Heavy{8.*scale}else{6.5*scale};
+    let radius=if kind==TankKind::Heavy{8.*scale}else{6.5*scale};
     draw_circle(p.x,p.y,radius,c);draw_circle_lines(p.x,p.y,radius,scale,BG);
-    let barrel=if t.kind.specs().siege{6.5*scale}else{4.*scale};
+    let barrel=if kind.specs().siege{6.5*scale}else{4.*scale};
     draw_line(p.x,p.y,p.x+d.x*16.*scale,p.y+d.y*16.*scale,barrel,c);
     // Distinct double muzzle marking for siege tanks, independent of hull armor.
-    if t.kind.specs().siege {
+    if kind.specs().siege {
         let q=p+d*13.*scale;
         draw_line(q.x-side.x*4.*scale,q.y-side.y*4.*scale,q.x+side.x*4.*scale,q.y+side.y*4.*scale,2.*scale,BG);
     }
     draw_circle(p.x,p.y,2.*scale,BG);
+    c
+}
+fn tank_draw(t:&game::Tank,friendly:bool){
+    let p=t.center()+vec2(OX,OY);
+    let c=tank_sprite(p,t.dir,t.kind,friendly,HULL as f32/32.);
     if t.shield>0{draw_circle_lines(p.x,p.y,HULL as f32*0.67,1.5,SKYBLUE);}
     if t.hp<t.kind.specs().hp||t.kind==TankKind::Heavy{
         let width=HULL as f32-5.;let y=p.y-HULL as f32/2.-5.;
@@ -288,6 +299,7 @@ struct Settings {
     allies: u8,
     allied_view: bool,
     show_all_tanks: bool,
+    reveal_pickups: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -299,6 +311,7 @@ impl Default for Settings {
             allies: 0,
             allied_view: false,
             show_all_tanks: true,
+            reveal_pickups: true,
         }
     }
 }
@@ -323,6 +336,7 @@ fn save_session(session: &mut Option<Session>, settings: Settings, msg: &mut Str
         s.set_defaults(settings.ai, settings.speed, settings.debug);
         s.allied_view = settings.allied_view;
         s.show_all_tanks = settings.show_all_tanks;
+        s.reveal_pickups = settings.reveal_pickups;
         s.game.friendly_fire = settings.friendly_fire;
         s.game.set_allies(settings.allies);
         if let Some(path) = pick_save(true) {
@@ -349,6 +363,7 @@ fn load_session(session: &mut Option<Session>, settings: &mut Settings, msg: &mu
                 allies: s.game.ally_count,
                 allied_view: s.allied_view,
                 show_all_tanks: s.show_all_tanks,
+                reveal_pickups: s.reveal_pickups,
             };
             *session = Some(s);
             *msg = "Campaign restored (paused)".into();
@@ -371,6 +386,7 @@ fn new_session(
             s.set_defaults(settings.ai, settings.speed, settings.debug);
             s.allied_view = settings.allied_view;
             s.show_all_tanks = settings.show_all_tanks;
+            s.reveal_pickups = settings.reveal_pickups;
             s.game.friendly_fire = settings.friendly_fire;
             s.game.set_allies(settings.allies);
             *session = Some(s);
@@ -532,6 +548,7 @@ async fn main() {
     let mut settings = Settings::default();
     let mut settings_back = Screen::Menu;
     let mut brush = Tile::Brick;
+    let mut brush_shape = Shape::Horizontal;
     let mut msg = String::new();
     let mut accumulator = 0.;
     let mut paused = true;
@@ -763,6 +780,13 @@ async fn main() {
                 ) {
                     settings.show_all_tanks = !settings.show_all_tanks;
                 }
+                if button(
+                    if settings.reveal_pickups {"Pickups: REVEALED"} else {"Pickups: HIDDEN"},
+                    682., 310., 286., 36., settings.reveal_pickups,
+                ) {
+                    settings.reveal_pickups = !settings.reveal_pickups;
+                }
+                txt("Show the replacement tank", 682., 369., 17., MUTED);
                 if button("BACK", 48., 570., 200., 42., false) {
                     screen = settings_back;
                     open = None;
@@ -912,8 +936,15 @@ async fn main() {
                             draw_rectangle(p.x-size/2.,p.y-size/2.,size,size,Color::from_rgba(34,70,78,255));
                             draw_rectangle_lines(p.x-size/2.,p.y-size/2.,size,size,2.,SKYBLUE);
                             draw_rectangle_lines(p.x-size/2.+4.,p.y-size/2.+4.,size-8.,size-8.,1.,ACCENT);
-                            let w=measure_text("?",None,32,1.).width;
-                            txt("?",p.x-w/2.,p.y+11.,32.,ACCENT);
+                            if settings.reveal_pickups {
+                                tank_sprite(p+vec2(0.,-5.),Dir::Up,pickup.kind,true,0.82);
+                                let label=pickup.kind.name();
+                                let w=measure_text(label,None,13,1.).width;
+                                txt(label,p.x-w/2.,p.y+size/2.-3.,13.,INK);
+                            }else{
+                                let w=measure_text("?",None,32,1.).width;
+                                txt("?",p.x-w/2.,p.y+11.,32.,ACCENT);
+                            }
                         }
                     }
                     if let Some(p) = &g.player {
@@ -1166,31 +1197,33 @@ async fn main() {
                         brush = Tile::ALL[i];
                     }
                 }
-                let (mx, my) = mouse_position();
-                if let Some(c) = game::cell_at(vec2(mx - OX, my - OY)) {
-                    if is_mouse_button_down(MouseButton::Right) {
-                        m.paint(c, Tile::Floor);
-                    } else if is_mouse_button_down(MouseButton::Left) {
-                        m.paint(c, brush);
+                if is_key_pressed(KeyCode::Tab){brush_shape=brush_shape.next();}
+                let is_object=matches!(brush,Tile::Base|Tile::Player|Tile::Enemy);
+                let shape=if is_object{Shape::Square}else{brush_shape};
+                let (mx,my)=mouse_position();
+                if let Some(c)=game::cell_at(vec2(mx-OX,my-OY)){
+                    if is_mouse_button_down(MouseButton::Right){
+                        m.paint(c,Tile::Floor,shape);
+                    }else if is_mouse_button_down(MouseButton::Left){
+                        if brush==Tile::Floor{m.paint(c,brush,shape);}
+                        else if !is_object||is_mouse_button_pressed(MouseButton::Left){
+                            let at=if is_object{c}else{shape.snap(c)};
+                            m.paint(at,brush,shape);
+                        }
                     }
                 }
-                map_draw(&m, true);
-                if let Some((x, y)) = game::cell_at(vec2(mx - OX, my - OY)) {
-                    let s = if matches!(brush, Tile::Player | Tile::Enemy | Tile::Base) {
-                        FOOTPRINT as f32 * CELL
-                    } else {
-                        CELL
-                    };
-                    if s==CELL || (x+FOOTPRINT<=W&&y+FOOTPRINT<=H){
-                        draw_rectangle_lines(
-                            OX + x as f32 * CELL + 1.,
-                            OY + y as f32 * CELL + 1.,
-                            s - 2., s - 2., 2., ACCENT,
-                        );
+                map_draw(&m,true);
+                if let Some(c)=game::cell_at(vec2(mx-OX,my-OY)){
+                    let segment=if brush==Tile::Floor{
+                        m.segment_at(c).unwrap_or(Segment{origin:Shape::Square.snap(c),shape:Shape::Square})
+                    }else{Segment{origin:if is_object{c}else{shape.snap(c)},shape}};
+                    if segment.in_bounds(){
+                        let (x,y)=segment.origin;let(w,h)=segment.shape.size();
+                        draw_rectangle_lines(OX+x as f32*CELL+1.,OY+y as f32*CELL+1.,w as f32*CELL-2.,h as f32*CELL-2.,2.,ACCENT);
                     }
                 }
                 txt("MAP WORKSHOP", SX + 14., 92., 23., ACCENT);
-                txt("Objects use 3x3 cells", SX + 14., 116., 16., MUTED);
+                txt("Terrain segments / 3x3 objects", SX + 14., 116., 15., MUTED);
                 for (i, t) in Tile::ALL.into_iter().enumerate() {
                     let y = 128. + i as f32 * 24.;
                     if button(
@@ -1205,7 +1238,10 @@ async fn main() {
                     }
                     tile_graphic(t, SX + 185., y + 4., 17., true);
                 }
-                if button("F5 / PLAYTEST", SX + 12., 352., 200., 30., false)
+                if button(&format!("TAB / SHAPE: {}",shape.label()),SX+12.,346.,200.,26.,false){
+                    brush_shape=brush_shape.next();
+                }
+                if button("F5 / PLAYTEST", SX + 12., 378., 200., 30., false)
                     || is_key_pressed(KeyCode::F5)
                 {
                     match Game::new(m.clone(), TankKind::Standard) {
@@ -1221,7 +1257,7 @@ async fn main() {
                         Err(e) => msg = e,
                     }
                 }
-                if button("F6 / SAVE AS", SX + 12., 386., 200., 30., false)
+                if button("F6 / SAVE AS", SX + 12., 412., 200., 30., false)
                     || is_key_pressed(KeyCode::F6)
                 {
                     if let Some(p) = pick_map(true) {
@@ -1231,7 +1267,7 @@ async fn main() {
                         };
                     }
                 }
-                if button("F7 / OPEN FILE", SX + 12., 420., 200., 30., false)
+                if button("F7 / OPEN FILE", SX + 12., 446., 200., 30., false)
                     || is_key_pressed(KeyCode::F7)
                 {
                     if let Some(p) = pick_map(false) {
@@ -1244,12 +1280,12 @@ async fn main() {
                         }
                     }
                 }
-                if button("F8 / MISSION SETUP", SX + 12., 454., 200., 30., false)
+                if button("F8 / MISSION SETUP", SX + 12., 480., 200., 30., false)
                     || is_key_pressed(KeyCode::F8)
                 {
                     screen = Screen::Roster;
                 }
-                if button("RESET TO MAP 01", SX + 12., 488., 200., 30., false) {
+                if button("RESET TO MAP 01", SX + 12., 514., 200., 30., false) {
                     m = Map::default_map();
                     msg = "Restored bundled map".into();
                 }
