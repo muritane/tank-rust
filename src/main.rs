@@ -1,6 +1,7 @@
 mod ai;
 mod campaign;
 mod game;
+mod gfx;
 mod map;
 mod tank;
 use campaign::Session;
@@ -13,11 +14,11 @@ use tank::TankKind;
 const OX: f32 = 16.;
 const OY: f32 = 64.;
 const SX: f32 = 760.;
-const BG: Color = Color::new(0.055, 0.07, 0.075, 1.);
-const PANEL: Color = Color::new(0.105, 0.13, 0.14, 1.);
+const BG: Color = Color::new(0.075, 0.075, 0.068, 1.);
+const PANEL: Color = Color::new(0.18, 0.19, 0.17, 1.);
 const INK: Color = Color::new(0.88, 0.90, 0.84, 1.);
 const MUTED: Color = Color::new(0.56, 0.64, 0.62, 1.);
-const ACCENT: Color = Color::new(0.89, 0.75, 0.37, 1.);
+const ACCENT: Color = Color::new(0.94, 0.81, 0.39, 1.);
 fn conf() -> Conf {
     Conf {
         window_title: "Tank Rust | Arcade + Map Editor".into(),
@@ -31,92 +32,13 @@ fn conf() -> Conf {
 fn txt(s: &str, x: f32, y: f32, size: f32, c: Color) {
     draw_text(s, x, y, size, c);
 }
-fn tile_graphic(t: Tile, x: f32, y: f32, s: f32, editor: bool) {
-    let r = |a: f32, b: f32, w: f32, h: f32, c: Color| {
-        draw_rectangle(x + a * s, y + b * s, w * s, h * s, c)
-    };
-    r(0., 0., 1., 1., Color::from_rgba(27, 34, 32, 255));
-    if let Some((reinforced,hp))=t.wall_stage(){
-        // Three visible states, with progressively deeper cracks and missing fragments.
-        let (body,light,mortar)=if reinforced{
-            (Color::from_rgba(115,132,147,255),Color::from_rgba(183,200,208,255),Color::from_rgba(48,58,66,255))
-        }else{
-            (Color::from_rgba(166,88,57,255),Color::from_rgba(219,133,88,255),Color::from_rgba(83,46,34,255))
-        };
-        r(0.02,0.02,0.96,0.96,mortar);
-        for row in 0..3{
-            let yy=0.035+row as f32*0.32;
-            for col in 0..2{
-                if hp==1&&((row==0&&col==1)||(row==2&&col==0)){continue;}
-                let xx=0.035+col as f32*0.47;
-                r(xx,yy,0.44,0.28,body);
-                r(xx,yy,0.44,0.055,light);
-            }
-        }
-        if reinforced{
-            r(0.07,0.12,0.10,0.76,light);r(0.83,0.12,0.10,0.76,light);
-        }
-        if hp<=2{
-            let crack=|a:f32,b:f32,c:f32,d:f32|draw_line(x+a*s,y+b*s,x+c*s,y+d*s,(s*0.075).max(1.),BG);
-            crack(0.55,0.02,0.40,0.28);crack(0.40,0.28,0.62,0.53);crack(0.62,0.53,0.46,0.80);
-            if hp==1{crack(0.46,0.80,0.56,0.99);crack(0.40,0.28,0.05,0.43);crack(0.62,0.53,0.98,0.40);}
-        }
-        return;
-    }
-    match t {
-        Tile::Steel => {
-            r(0.04, 0.04, 0.92, 0.92, Color::from_rgba(83, 101, 108, 255));
-            r(0.11, 0.11, 0.78, 0.13, Color::from_rgba(163, 180, 181, 255));
-            r(0.11, 0.25, 0.13, 0.64, Color::from_rgba(124, 145, 151, 255));
-            r(0.29, 0.29, 0.59, 0.59, Color::from_rgba(103, 125, 133, 255));
-        }
-        Tile::Water => {
-            r(0., 0., 1., 1., Color::from_rgba(29, 70, 94, 255));
-            for i in 0..3 {
-                let yy = 0.15 + i as f32 * 0.29;
-                let xx = if i % 2 == 0 { 0.07 } else { 0.3 };
-                r(xx, yy, 0.59, 0.06, Color::from_rgba(67, 137, 156, 255));
-            }
-        }
-        Tile::Forest => {
-            r(0., 0., 1., 1., Color::from_rgba(37, 71, 44, 255));
-            for (a, b) in [(0.23, 0.23), (0.73, 0.31), (0.38, 0.72), (0.82, 0.83)] {
-                draw_circle(
-                    x + a * s,
-                    y + b * s,
-                    s * 0.22,
-                    Color::from_rgba(64, 112, 62, 255),
-                );
-                draw_circle(
-                    x + a * s - s * 0.04,
-                    y + b * s - s * 0.06,
-                    s * 0.11,
-                    Color::from_rgba(89, 138, 70, 255),
-                );
-            }
-        }
-        Tile::Base => {
-            r(0.1, 0.1, 0.8, 0.8, Color::from_rgba(103, 95, 60, 255));
-            r(0.18, 0.18, 0.64, 0.64, ACCENT);
-            r(0.25, 0.25, 0.50, 0.50, BG);
-            draw_circle(x + s * 0.5, y + s * 0.5, s * 0.17, ACCENT);
-        }
-        Tile::Player | Tile::Enemy if editor => {
-            let c = if t == Tile::Player {
-                ACCENT
-            } else {
-                Color::from_rgba(215, 103, 84, 255)
-            };
-            draw_rectangle_lines(x + 2., y + 2., s - 4., s - 4., 2., c);
-            txt(
-                if t == Tile::Player { "P" } else { "E" },
-                x + s * 0.28,
-                y + s * 0.73,
-                s * 0.72,
-                c,
-            );
-        }
-        _ => {}
+fn tile_graphic(t:Tile,x:f32,y:f32,size:f32,editor:bool){
+    gfx::tile(t,x,y,size);
+    if editor&&matches!(t,Tile::Player|Tile::Enemy){
+        let friendly=t==Tile::Player;
+        let center=vec2(x+size/2.,y+size/2.);
+        gfx::tank_sprite(center,if friendly{Dir::Up}else{Dir::Down},TankKind::Standard,friendly,size/40.,0);
+        draw_rectangle_lines(x+1.,y+1.,size-2.,size-2.,1.5,if friendly{ACCENT}else{RED});
     }
 }
 fn map_draw(m: &Map, editor: bool) {
@@ -184,52 +106,18 @@ fn map_draw(m: &Map, editor: bool) {
         MUTED,
     );
 }
-fn tank_sprite(p:Vec2,dir:Dir,kind:TankKind,friendly:bool,scale:f32)->Color{
-    let d=dir.vec();let side=vec2(-d.y,d.x);
-    let c = match (kind, friendly) {
-        (TankKind::Standard, true) => ACCENT,
-        (TankKind::Scout, true) => Color::from_rgba(111, 194, 181, 255),
-        (TankKind::Heavy, true) => Color::from_rgba(154, 176, 107, 255),
-        (TankKind::Assault, true) => Color::from_rgba(229, 161, 75, 255),
-        (TankKind::Standard, false) => Color::from_rgba(190, 92, 76, 255),
-        (TankKind::Scout, false) => Color::from_rgba(227, 151, 107, 255),
-        (TankKind::Heavy, false) => Color::from_rgba(150, 124, 159, 255),
-        (TankKind::Assault, false) => Color::from_rgba(214, 74, 95, 255),
-    };
-
-    for a in [-12.,12.] {
-        let q=p+side*(a*scale);
-        let(w,h)=if d.x==0.{(8.*scale,32.*scale)}else{(32.*scale,8.*scale)};
-        draw_rectangle(q.x-w/2.,q.y-h/2.,w,h,Color::from_rgba(13,17,16,255));
-        for b in [-12.,-7.,-2.,3.,8.,13.] {
-            let q=q+d*(b*scale);
-            draw_line(q.x-side.x*3.*scale,q.y-side.y*3.*scale,q.x+side.x*3.*scale,q.y+side.y*3.*scale,scale,MUTED);
-        }
-    }
-    let(w,h)=if d.x==0.{(17.*scale,29.*scale)}else{(29.*scale,17.*scale)};
-    draw_rectangle(p.x-w/2.,p.y-h/2.,w,h,c);
-    draw_rectangle_lines(p.x-w/2.,p.y-h/2.,w,h,scale,BG);
-    let radius=if kind==TankKind::Heavy{8.*scale}else{6.5*scale};
-    draw_circle(p.x,p.y,radius,c);draw_circle_lines(p.x,p.y,radius,scale,BG);
-    let barrel=if kind.specs().siege{6.5*scale}else{4.*scale};
-    draw_line(p.x,p.y,p.x+d.x*16.*scale,p.y+d.y*16.*scale,barrel,c);
-    // Distinct double muzzle marking for siege tanks, independent of hull armor.
-    if kind.specs().siege {
-        let q=p+d*13.*scale;
-        draw_line(q.x-side.x*4.*scale,q.y-side.y*4.*scale,q.x+side.x*4.*scale,q.y+side.y*4.*scale,2.*scale,BG);
-    }
-    draw_circle(p.x,p.y,2.*scale,BG);
-    c
+fn tank_sprite(p:Vec2,dir:Dir,kind:TankKind,friendly:bool,scale:f32){
+    gfx::tank_sprite(p,dir,kind,friendly,scale,0);
 }
 fn tank_draw(t:&game::Tank,friendly:bool){
-    let p=t.center()+vec2(OX,OY);
-    let c=tank_sprite(p,t.dir,t.kind,friendly,HULL as f32/32.);
-    if t.shield>0{draw_circle_lines(p.x,p.y,HULL as f32*0.67,1.5,SKYBLUE);}
-    if t.hp<t.kind.specs().hp||t.kind==TankKind::Heavy{
-        let width=HULL as f32-5.;let y=p.y-HULL as f32/2.-5.;
-        draw_rectangle(p.x-width/2.,y,width,4.,BG);
-        draw_rectangle(p.x-width/2.,y,width*t.hp as f32/t.kind.specs().hp as f32,4.,c);
-    }
+    gfx::vehicle(t,friendly,vec2(OX,OY));
+}
+fn panel_frame(x:f32,y:f32,w:f32,h:f32){
+    draw_rectangle(x,y,w,h,PANEL);
+    draw_line(x,y,x+w,y,2.,Color::from_rgba(130,131,112,255));
+    draw_line(x,y,x,y+h,2.,Color::from_rgba(130,131,112,255));
+    draw_line(x+w,y,x+w,y+h,2.,Color::from_rgba(30,31,26,255));
+    draw_line(x,y+h,x+w,y+h,2.,Color::from_rgba(30,31,26,255));
 }
 fn button(label: &str, x: f32, y: f32, w: f32, h: f32, selected: bool) -> bool {
     let r = Rect::new(x, y, w, h);
@@ -260,7 +148,11 @@ fn button(label: &str, x: f32, y: f32, w: f32, h: f32, selected: bool) -> bool {
             Color::from_rgba(72, 88, 84, 255)
         },
     );
-    txt(label, x + 9., y + h / 2. + 6., 18., INK);
+    draw_line(x+1.,y+1.,x+w-1.,y+1.,1.,Color::from_rgba(130,132,110,255));
+    draw_line(x+1.,y+h-2.,x+w-1.,y+h-2.,1.,Color::from_rgba(16,19,17,255));
+    let measured=measure_text(label,None,18,1.).width;
+    let size=(18.*((w-16.)/measured.max(1.)).min(1.)).max(10.);
+    txt(label,x+8.,y+h/2.+size*0.32,size,INK);
     hot && is_mouse_button_pressed(MouseButton::Left)
 }
 fn input() -> Input {
@@ -485,7 +377,7 @@ fn garage_draw(g: &mut Game, msg: &mut String) {
         let x = OX + 12. + (i % 2) as f32 * 360.;
         let y = 186. + (i / 2) as f32 * 174.;
         let spec = k.specs();
-        draw_rectangle(x, y, 344., 160., PANEL);
+        panel_frame(x, y, 344., 160.);
         draw_rectangle_lines(
             x,
             y,
@@ -495,8 +387,9 @@ fn garage_draw(g: &mut Game, msg: &mut String) {
             if g.kind == k { ACCENT } else { MUTED },
         );
         txt(k.name(), x + 12., y + 30., 26., INK);
+        tank_sprite(vec2(x+297.,y+40.),Dir::Up,k,true,1.45);
         txt(
-            &format!("Armor {} / Dmg {} / {}",spec.hp,spec.damage,if spec.siege{"Siege"}else{"Standard cannon"}),
+            &format!("Armor {} / Dmg {} / {}",spec.hp,spec.damage,if spec.siege{"Siege"}else{"Cannon"}),
             x + 12.,
             y + 56.,
             19.,
@@ -576,8 +469,10 @@ async fn main() {
         }
         clear_background(BG);
         txt("TANK / RUST", OX, 37., 34., ACCENT);
-        txt("ARCADE ENGINE   /   PROTOTYPE 05", 266., 35., 18., MUTED);
-        draw_rectangle(SX, OY, 224., 560., PANEL);
+        draw_line(OX,48.,984.,48.,2.,Color::from_rgba(112,114,93,255));
+        txt("RETRO ARCADE   /   VERSION 0.6", 266., 35., 18., MUTED);
+        gfx::set_tick(0);
+        panel_frame(SX, OY, 224., 560.);
         match screen {
             Screen::Menu => {
                 txt("CAMPAIGN COMMAND", 48., 121., 34., ACCENT);
@@ -849,6 +744,7 @@ async fn main() {
                     } else {
                         accumulator = 0.;
                     }
+                    gfx::set_tick(g.tick());
                     map_draw(&g.map, false);
                     if settings.debug {
                         let k = if settings.allied_view {
@@ -964,25 +860,22 @@ async fn main() {
                             tank_draw(e, false);
                         }
                     }
-                    for b in &g.bullets {
-                        let p = b.pos + vec2(OX, OY);
-                        draw_circle(
-                            p.x,
-                            p.y,
-                            if b.siege { 4.5 } else if b.damage > 1 { 3.5 } else { 2.8 },
-                            if b.friendly { YELLOW } else { ORANGE },
-                        );
-                    }
                     if !settings.debug {
-                        for (x, y) in g.map.find(Tile::Forest) {
-                            draw_rectangle(
-                                OX + x as f32 * CELL,
-                                OY + y as f32 * CELL,
-                                CELL,
-                                CELL,
-                                Color::from_rgba(35, 88, 39, 125),
-                            );
+                        for(x,y) in g.map.find(Tile::Forest){
+                            gfx::canopy(OX+x as f32*CELL,OY+y as f32*CELL,CELL);
                         }
+                    }
+                    // Restricted fog view should not reveal an explosion or shell from an unseen area.
+                    let observed=|p:Vec2| show_all||if settings.allied_view{
+                        g.player.iter().chain(g.allies.iter()).any(|t|ai::in_cone(t,p)&&ai::visible(&g.map,t.center(),p,false))
+                    }else{
+                        g.enemies.iter().any(|t|ai::in_cone(t,p)&&ai::visible(&g.map,t.center(),p,false))
+                    };
+                    for b in &g.bullets{
+                        if b.friendly==settings.allied_view||observed(b.pos){gfx::shell(b,vec2(OX,OY));}
+                    }
+                    for &fx in &g.effects{
+                        if observed(fx.pos){gfx::effect(fx,g.tick(),vec2(OX,OY));}
                     }
                     txt(
                         if is_practice {
@@ -1115,9 +1008,14 @@ async fn main() {
                         };
                         paused = true;
                     }
+                    let specs=g.kind.specs();
+                    txt(if specs.siege{"AMMO: SIEGE / UNLTD"}else{"AMMO: SHELL / UNLTD"},SX+14.,512.,16.,INK);
+                    let reload=g.player.as_ref().map_or(0.,game::Tank::reload_fraction);
+                    draw_rectangle(SX+14.,520.,194.,10.,Color::from_rgba(20,23,20,255));
+                    draw_rectangle(SX+15.,521.,192.*reload,8.,if reload>=1.{GREEN}else{ACCENT});
+                    txt(if reload>=1.{"READY"}else{"RELOADING"},SX+14.,548.,16.,MUTED);
                     if let Some((kind,_))=g.last_player_change.filter(|&(_,at)|g.tick().saturating_sub(at)<360){
-                        txt("MYSTERY TRANSFORM",SX+14.,532.,18.,SKYBLUE);
-                        txt(kind.name(),SX+14.,556.,22.,ACCENT);
+                        txt(&format!("NEW TANK: {}",kind.name()),SX+14.,568.,16.,SKYBLUE);
                     }
                     if g.status != Status::Playing {
                         let s = if g.status == Status::Lost {
