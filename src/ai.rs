@@ -26,6 +26,7 @@ impl Intent{
 pub struct PlanPolicy{
     pub mode:Ai,pub friendly:bool,pub siege:bool,pub hq:Option<Cell>,
     pub pickup:Option<(Cell,i32)>,pub heading:Dir,pub avoid:Option<Cell>,
+    pub local_contact:Option<Cell>,
 }
 pub struct Plan{pub intent:Intent,pub route:Vec<Cell>}
 fn distance(a:Cell,b:Cell)->usize{a.0.abs_diff(b.0)+a.1.abs_diff(b.1)}
@@ -56,8 +57,6 @@ impl Knowledge{
                     // Charge for every obstructing cell and remaining damage stage.
                     cost+=t.wall_stage().map_or(24,|(_,hp)|12*hp as u32);
                 }
-                // Forest provides cover, without changing actual movement speed.
-                Some(Tile::Forest)=>{},
                 _=>{}
             }
         }}
@@ -75,8 +74,8 @@ impl Knowledge{
         let mut queue=BinaryHeap::new();let mut dist=vec![u32::MAX;W*H];let mut prev=vec![None;W*H];
         let si=start.1*W+start.0;dist[si]=0;queue.push(Reverse((0u32,si)));
         let enemy_hq:Vec<_>=(0..W*H).filter(|&i|self.tiles[i]==b'B').map(|i|(i%W,i/W)).collect();
-        let contact=self.recent_contact(tick);
-        let freshness=self.contact.map_or(0,|(_,at)|30-(tick.saturating_sub(at).min(MEMORY)*30/MEMORY)as i32);
+        let contact=policy.local_contact.or_else(||self.recent_contact(tick));
+        let freshness=if policy.local_contact.is_some(){30}else{self.contact.map_or(0,|(_,at)|30-(tick.saturating_sub(at).min(MEMORY)*30/MEMORY)as i32)};
         let mut best:Option<(i32,usize,Intent)>=None;
         while let Some(Reverse((d,i)))=queue.pop(){
             if d!=dist[i]{continue;}
@@ -87,7 +86,7 @@ impl Knowledge{
                 let travel=d.min(10000)as i32;
                 let cover=(c.1..c.1+map::FOOTPRINT).flat_map(|y|(c.0..c.0+map::FOOTPRINT).map(move|x|(x,y))).filter(|&n|self.tile(n)==Some(Tile::Forest)).count() as i32;
                 let unknown=self.frontier(c);
-                let mut choices=vec![(if unknown>0{22+unknown*2+if policy.mode==Ai::Sweep{18}else{0}}else{8},if unknown>0{Intent::Explore}else{Intent::Patrol})];
+                let mut choices=vec![(if unknown>0{22+unknown.min(25)*2+if policy.mode==Ai::Sweep{12}else{0}}else{8},if unknown>0{Intent::Explore}else{Intent::Patrol})];
                 if let Some(target)=contact{
                     let gap=distance(p,target)as i32;
                     choices.push((106+freshness+if policy.mode==Ai::Hunt{22}else{0}-gap*7+cover*2,Intent::Hunt));
@@ -106,7 +105,7 @@ impl Knowledge{
                     choices.push((90+gain.min(55)-gap*12,Intent::Pickup));
                 }
                 for (value,intent) in choices{
-                    let score=value-travel-revisit;
+                    let score=value-travel-revisit+cover+unknown.min(18)/3;
                     if best.is_none_or(|(old,_,_)|score>old){best=Some((score,i,intent));}
                 }
             }
@@ -138,14 +137,37 @@ pub fn in_cone(t:&Tank,p:Vec2)->bool{
 fn opaque(t:Tile)->bool{t.is_wall()||matches!(t,Tile::Base|Tile::Forest)}
 pub fn visible(map:&Map,from:Vec2,to:Vec2,concealed:bool)->bool{
     let Some(end)=crate::game::cell_at(to)else{return false;};
-    let start=crate::game::cell_at(from);
+    let Some(mut c)=crate::game::cell_at(from)else{return false;};
     if concealed&&map.get(end)==Tile::Forest&&from.distance(to)>UNIT as f32*1.5{return false;}
-    if concealed&&start==Some(end)&&from.distance(to)<=UNIT as f32*1.5{return true;}
-    let n=(from.distance(to)/4.).ceil().max(1.)as usize;
-    for i in 1..n{let p=from+(to-from)*(i as f32/n as f32);
-        if let Some(c)=crate::game::cell_at(p){if Some(c)!=start&&c!=end&&opaque(map.get(c)){return false;}}
+    if c==end{return true;}
+    let v=to-from;
+    let dx=if v.x>0.{1}else if v.x<0.{-1}else{0};
+    let dy=if v.y>0.{1}else if v.y<0.{-1}else{0};
+    let unit=UNIT as f32;
+    let crossing=|coordinate:f32,cell:usize,step:i32,delta:f32|{
+        if step==0{f32::INFINITY}else{
+            let boundary=(cell as f32+if step>0{1.}else{0.})*unit;
+            ((boundary-coordinate)/delta).max(0.)
+        }
+    };
+    let mut tx=crossing(from.x,c.0,dx,v.x);let mut ty=crossing(from.y,c.1,dy,v.y);
+    let stepx=if dx==0{f32::INFINITY}else{unit/v.x.abs()};
+    let stepy=if dy==0{f32::INFINITY}else{unit/v.y.abs()};
+    for _ in 0..W+H{
+        let next=if (tx-ty).abs()<0.00001{
+            // A ray touching the corner of opaque terrain is conservatively occluded.
+            for n in [map::offset(c,dx,0),map::offset(c,0,dy)].into_iter().flatten(){
+                if n!=end&&opaque(map.get(n)){return false;}
+            }
+            tx+=stepx;ty+=stepy;map::offset(c,dx,dy)
+        }else if tx<ty{tx+=stepx;map::offset(c,dx,0)}
+        else{ty+=stepy;map::offset(c,0,dy)};
+        let Some(n)=next else{return false;};
+        if n==end{return true;}
+        if opaque(map.get(n)){return false;}
+        c=n;
     }
-    true
+    false
 }
 pub fn detects(map:&Map,observer:&Tank,target:&Tank)->bool{in_cone(observer,target.center())&&visible(map,observer.center(),target.center(),true)}
 pub fn observe(k:&mut Knowledge,map:&Map,t:&Tank,hostiles:&[Tank],tick:u64){
@@ -156,6 +178,11 @@ pub fn observe(k:&mut Knowledge,map:&Map,t:&Tank,hostiles:&[Tank],tick:u64){
     }}
     if let Some(enemy)=hostiles.iter().filter(|e|detects(map,t,e)).min_by(|a,b|p.distance_squared(a.center()).total_cmp(&p.distance_squared(b.center()))){
         if let Some(c)=crate::game::cell_at(enemy.center()){k.contact=Some((c,tick));}
+    }else if let Some((c,at))=k.contact{
+        // If a remembered contact is now clearly empty, do not pursue its ghost.
+        // Never erase another teammate's observation from the current sensor tick.
+        let q=vec2((c.0 as f32+0.5)*UNIT as f32,(c.1 as f32+0.5)*UNIT as f32);
+        if at<tick&&map.get(c)!=Tile::Forest&&in_cone(t,q)&&visible(map,p,q,true){k.contact=None;}
     }
 }
 /// Value is based on actual armor, damage/reload, mobility and siege capability,
@@ -256,7 +283,7 @@ mod tests {
 #[test]
 fn remembered_materials_and_protection(){
     let mut k=Knowledge::default();k.learn((4,4),Tile::ReinforcedDamaged,1);
-    let policy=PlanPolicy{mode:Ai::Sweep,friendly:false,siege:false,hq:None,pickup:None,heading:Dir::Down,avoid:None};
+    let policy=PlanPolicy{mode:Ai::Sweep,friendly:false,siege:false,hq:None,pickup:None,heading:Dir::Down,avoid:None,local_contact:None};
     assert!(k.entry_cost((3,3),policy).is_none());
     assert!(k.entry_cost((3,3),PlanPolicy{siege:true,..policy}).is_some());
     k.learn((4,4),Tile::Brick,2);
@@ -269,7 +296,7 @@ fn planner_returns_contiguous_route(){
     let mut k=Knowledge::default();
     for y in 0..H{for x in 0..W{k.learn((x,y),Tile::Floor,1);}}
     k.contact=Some(((20,20),1));
-    let p=PlanPolicy{mode:Ai::Sweep,friendly:false,siege:false,hq:None,pickup:None,heading:Dir::Down,avoid:None};
+    let p=PlanPolicy{mode:Ai::Sweep,friendly:false,siege:false,hq:None,pickup:None,heading:Dir::Down,avoid:None,local_contact:None};
     let route=k.plan((5,5),p,&[],1,0).unwrap();
     assert_eq!(route.intent,Intent::Hunt);assert!(route.route.len()>1);
     let mut prev=(5,5);for c in route.route{assert_eq!(distance(prev,c),1);prev=c;}

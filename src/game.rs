@@ -553,7 +553,10 @@ impl Game {
                                 let gain=if pickups_known{ai::pickup_gain(t,p.kind,friendly)}else{ai::expected_pickup_gain(t,friendly)};
                                 (gain>0).then_some((p.cell,gain))
                             }).max_by_key(|&(p,gain)|gain*2-(p.0.abs_diff(c.0)+p.1.abs_diff(c.1))as i32*4);
-                            let policy=ai::PlanPolicy{mode,friendly,siege:t.kind.specs().siege,hq,pickup,heading:t.dir,avoid};
+                            let local_contact=hostiles.iter().filter(|e|ai::detects(map,t,e))
+                                .min_by(|a,b|t.center().distance_squared(a.center()).total_cmp(&t.center().distance_squared(b.center())))
+                                .and_then(|e|cell_at(e.center()));
+                            let policy=ai::PlanPolicy{mode,friendly,siege:t.kind.specs().siege,hq,pickup,heading:t.dir,avoid,local_contact};
                             if let Some(plan)=knowledge.plan(c,policy,&reserved,tick,i+(tick/120)as usize){
                                 t.route=plan.route;t.intent=plan.intent;t.next_plan=tick.saturating_add(72);
                             }else{
@@ -1253,4 +1256,22 @@ fn forward_vision_crosses_open_battlefield(){
     let other=Tank::new((30,2),Dir::Left,TankKind::Standard);
     assert!(ai::detects(&map,&t,&other));
     map.set((15,3),Tile::Steel);assert!(!ai::detects(&map,&t,&other));
+}
+
+#[cfg(test)]
+#[test]
+fn continuous_navigation_spends_pixel_budget_across_waypoints(){
+    let mut map=Map::default_map();
+    for y in 0..H{for x in 0..W{map.set((x,y),Tile::Floor);}}
+    let mut knowledge=Knowledge::default();
+    for y in 0..H{for x in 0..W{knowledge.learn((x,y),Tile::Floor,0);}}
+    knowledge.contact=Some(((30,12),0));
+    let mut team=vec![Tank::new((2,12),Dir::Right,TankKind::Standard)];
+    let mut bullets=vec![];
+    for tick in 1..=120{
+        Game::drive_team(&mut team,&mut knowledge,&mut bullets,TeamContext{map:&map,hostiles:&[],player:None,pickups:&[],pickups_known:true,hq:None,mode:Ai::Sweep,friendly:false,tick});
+    }
+    assert_eq!(team[0].tread_distance,TankKind::Standard.specs().speed*2/3);
+    assert!(team[0].pos.0>map::anchor((2,12)).0+UNIT*3);
+    assert!(bullets.is_empty());
 }
