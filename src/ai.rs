@@ -18,7 +18,7 @@ impl Default for Knowledge{
     fn default()->Self{Self{tiles:vec![0;W*H],seen:vec![0;W*H],visits:vec![0;W*H],contact:None}}
 }
 impl Knowledge{
-    pub fn valid(&self)->bool{self.tiles.len()==W*H&&self.seen.len()==W*H&&self.visits.len()==W*H&&self.tiles.iter().all(|&b|b==0||Tile::from_char(b as char).is_some())&&self.contact.map_or(true,|((x,y),_)|x<W&&y<H)}
+    pub fn valid(&self)->bool{self.tiles.len()==W*H&&self.seen.len()==W*H&&self.visits.len()==W*H&&self.tiles.iter().all(|&b|b==0||Tile::from_char(b as char).is_some())&&self.contact.is_none_or(|((x,y),_)|x<W&&y<H)}
     pub fn learn(&mut self,c:Cell,t:Tile,tick:u64){let i=c.1*W+c.0;self.tiles[i]=t.ch()as u8;self.seen[i]=tick.saturating_add(1);}
     pub fn tile(&self,c:Cell)->Option<Tile>{Tile::from_char(self.tiles[c.1*W+c.0]as char)}
     pub fn recent_contact(&self,tick:u64)->Option<Cell>{self.contact.filter(|&(_,at)|tick.saturating_sub(at)<=MEMORY).map(|(c,_)|c)}
@@ -48,7 +48,7 @@ impl Knowledge{
                 let hunt=target.map(|p|((p.0.abs_diff(c.0)+p.1.abs_diff(c.1))as i64)*13);
                 let assault=if !friendly&&mode==Ai::Assault{known_hq.iter().map(|p|((p.0.abs_diff(c.0)+p.1.abs_diff(c.1))as i64)*13).min()}else{None};
                 let score=travel+revisit+hunt.or(assault).unwrap_or(-frontier*6);
-                if best.map_or(true,|(old,_)|score<old){best=Some((score,step));}
+                if best.is_none_or(|(old,_)|score<old){best=Some((score,step));}
             }
             for k in 0..4{
                 let dir=Dir::ALL[(k+seed)%4];let Some(n)=dir.next(c)else{continue;};let j=n.1*W+n.0;
@@ -78,13 +78,17 @@ pub fn visible(map:&Map,from:Vec2,to:Vec2,concealed:bool)->bool{
     }
     true
 }
+/// Live visual detection; remembered terrain or stale contacts alone cannot reveal a tank.
+pub fn detects(map:&Map,observer:&Tank,target:&Tank)->bool{
+    in_cone(observer,target.center())&&visible(map,observer.center(),target.center(),true)
+}
 pub fn observe(k:&mut Knowledge,map:&Map,t:&Tank,hostiles:&[Tank],tick:u64){
     let p=t.center();let Some(c)=crate::game::cell_at(p)else{return;};
     for dy in -7..=7{for dx in -7..=7{if let Some(n)=map::offset(c,dx,dy){
         let q=vec2((n.0 as f32+0.5)*UNIT as f32,(n.1 as f32+0.5)*UNIT as f32);
         if in_cone(t,q)&&visible(map,p,q,false){k.learn(n,map.get(n),tick);}
     }}}
-    if let Some(enemy)=hostiles.iter().filter(|e|in_cone(t,e.center())&&visible(map,p,e.center(),true)).min_by(|a,b|p.distance_squared(a.center()).total_cmp(&p.distance_squared(b.center()))){
+    if let Some(enemy)=hostiles.iter().filter(|e|detects(map,t,e)).min_by(|a,b|p.distance_squared(a.center()).total_cmp(&p.distance_squared(b.center()))){
         if let Some(c)=crate::game::cell_at(enemy.center()){k.contact=Some((c,tick));}
     }
 }
@@ -105,7 +109,7 @@ pub fn firing_direction(map:&Map,t:&Tank,hostiles:&[Tank],friends:&[Pos],friendl
     for dir in Dir::ALL{
         let d=dir.vec();let side=vec2(-d.y,d.x);
         let target=hostiles.iter().filter(|e|{
-            let v=e.center()-p;v.dot(d)>0.&&v.dot(side).abs()<HULL as f32/2.&&in_cone(t,e.center())&&visible(map,p,e.center(),true)
+            let v=e.center()-p;v.dot(d)>0.&&v.dot(side).abs()<HULL as f32/2.&&detects(map,t,e)
         }).map(|e|p.distance(e.center())).min_by(|a,b|a.total_cmp(b));
         if let Some(dist)=target{if safe_fire(map,t,dir,friends,dist){
             // Do not fire through own HQ, even if a hostile is behind it.

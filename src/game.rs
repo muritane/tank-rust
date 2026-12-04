@@ -81,6 +81,15 @@ pub struct Game{
     spawned:usize,spawn_timer:u32,respawn:u32,player_spawn:Cell,
     enemy_spawns:Vec<Cell>,tick:u64,
 }
+/// Immutable inputs shared by one team's AI update.
+struct TeamContext<'a>{
+    map:&'a Map,
+    hostiles:&'a [Tank],
+    player:Option<Pos>,
+    mode:Ai,
+    friendly:bool,
+    tick:u64,
+}
 impl Game{
     pub fn new(map:Map,kind:TankKind)->Result<Self,String>{
         map.validate()?;
@@ -91,6 +100,16 @@ impl Game{
         Ok(Self{map,player:Some(p),enemies:vec![],bullets:vec![],lives:3,kills:0,status:Status::Playing,base_alive:true,earned:0,total_enemies,kind,credits:0,ai:Ai::Sweep,enemy_knowledge:Knowledge::default(),allied_knowledge:Knowledge::default(),allies:vec![],ally_count:0,friendly_fire:false,spawned:0,spawn_timer:0,respawn:0,player_spawn,enemy_spawns,tick:0})
     }
     pub fn tick(&self)->u64{self.tick}
+    /// Presentation only. The selected team's tanks always remain visible;
+    /// opposing tanks need a current visual detection in restricted fog mode.
+    pub fn tank_visible(&self,tank:&Tank,friendly:bool,allied_view:bool,show_all:bool)->bool{
+        if show_all||friendly==allied_view{return true;}
+        if allied_view{
+            self.player.iter().chain(self.allies.iter()).any(|observer|ai::detects(&self.map,observer,tank))
+        }else{
+            self.enemies.iter().any(|observer|ai::detects(&self.map,observer,tank))
+        }
+    }
     pub fn can_buy(&self)->bool{self.status==Status::Won||(self.status==Status::Playing&&(self.tick==0||(self.player.is_none()&&self.lives>0)))}
     pub fn set_allies(&mut self,count:u8){
         if self.tick!=0{return;}
@@ -140,7 +159,8 @@ impl Game{
             let reload=t.kind.specs().reload;t.cooldown=if friendly{reload}else{reload*2};
         }
     }
-    fn drive_team(map:&Map,team:&mut [Tank],hostiles:&[Tank],player:Option<Pos>,knowledge:&mut Knowledge,bullets:&mut Vec<Bullet>,mode:Ai,friendly:bool,tick:u64){
+    fn drive_team(team:&mut [Tank],knowledge:&mut Knowledge,bullets:&mut Vec<Bullet>,context:TeamContext<'_>){
+        let TeamContext{map,hostiles,player,mode,friendly,tick}=context;
         for i in 0..team.len(){
             let friends:Vec<_>=team.iter().enumerate().filter(|(j,_)|*j!=i).map(|(_,t)|t.pos).chain(player).collect();
             let reserved:Vec<_>=friends.iter().copied().chain(team.iter().enumerate().filter(|(j,_)|*j!=i).filter_map(|(_,t)|t.target.map(map::anchor))).collect();
@@ -233,16 +253,16 @@ impl Game{
             if input.fire{Self::shoot(&mut self.bullets,p,true);}
         }
         // Sensors run at 10 Hz. Both sides share observations, not hidden map data.
-        if self.tick==1||self.tick%12==0{
+        if self.tick==1||self.tick.is_multiple_of(12){
             let friendly:Vec<_>=self.player.iter().chain(self.allies.iter()).cloned().collect();
             for e in &self.enemies{ai::observe(&mut self.enemy_knowledge,&self.map,e,&friendly,self.tick);}
             for a in &friendly{ai::observe(&mut self.allied_knowledge,&self.map,a,&self.enemies,self.tick);}
         }
         let friendly:Vec<_>=self.player.iter().chain(self.allies.iter()).cloned().collect();
         let player_pos=self.player.as_ref().map(|t|t.pos);
-        Self::drive_team(&self.map,&mut self.enemies,&friendly,None,&mut self.enemy_knowledge,&mut self.bullets,self.ai,false,self.tick);
+        Self::drive_team(&mut self.enemies,&mut self.enemy_knowledge,&mut self.bullets,TeamContext{map:&self.map,hostiles:&friendly,player:None,mode:self.ai,friendly:false,tick:self.tick});
         let hostiles=self.enemies.clone();
-        Self::drive_team(&self.map,&mut self.allies,&hostiles,player_pos,&mut self.allied_knowledge,&mut self.bullets,self.ai,true,self.tick);
+        Self::drive_team(&mut self.allies,&mut self.allied_knowledge,&mut self.bullets,TeamContext{map:&self.map,hostiles:&hostiles,player:player_pos,mode:self.ai,friendly:true,tick:self.tick});
         let mut survivors=Vec::with_capacity(self.bullets.len());
         for mut b in std::mem::take(&mut self.bullets){
             let mut travel=b.speed as f32/120.;
@@ -374,3 +394,19 @@ mod tests{
 }
 #[cfg(test)]
 #[test] fn replacement_after_death_and_between_missions(){let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();g.credits=500;g.update(Input::default(),STEP);assert!(!g.can_buy());g.player=None;g.lives=2;assert!(g.buy(TankKind::Scout).is_ok());g.status=Status::Won;assert!(g.buy(TankKind::Heavy).is_ok());}
+
+#[cfg(test)]
+#[test] fn fog_visibility_uses_current_detection(){
+    let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();
+    for y in 0..8{for x in 0..10{g.map.set((x,y),Tile::Floor);}}
+    g.player=Some(Tank::new((4,5),Dir::Up,TankKind::Standard));
+    let enemy=Tank::new((4,1),Dir::Down,TankKind::Standard);
+    assert!(g.tank_visible(&enemy,false,true,false));
+    g.map.set((4,3),Tile::Steel);g.map.set((5,3),Tile::Steel);
+    assert!(!g.tank_visible(&enemy,false,true,false));
+    assert!(g.tank_visible(&enemy,false,true,true));
+    assert!(g.tank_visible(&enemy,false,false,false));
+    g.map.set((4,3),Tile::Floor);g.map.set((5,3),Tile::Floor);
+    g.player.as_mut().unwrap().dir=Dir::Down;
+    assert!(!g.tank_visible(&enemy,false,true,false));
+}

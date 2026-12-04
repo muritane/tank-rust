@@ -2,6 +2,11 @@
 
 ## Unreleased / v0.4
 
+- Address reported Clippy diagnostics; group team AI inputs into a context struct.
+- Optional line-of-sight-only opposing tank rendering in either fog perspective.
+- Always render the intact HQ above fog without changing AI knowledge.
+- Persist fog display preferences in campaign saves.
+
 - Fix spawn-order count label and use AI display names directly.
 - Restrict vehicle purchases to deployment, death and mission transitions.
 - Team-shared directional vision, remembered terrain and contacts, frontier planning and collision feedback.

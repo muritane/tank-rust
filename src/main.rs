@@ -77,8 +77,8 @@ fn input()->Input{let dir=if is_key_down(KeyCode::Up)||is_key_down(KeyCode::W){S
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Screen{Menu,Play,Editor,Garage,Settings,Roster}
 #[derive(Clone,Copy)]
-struct Settings{ai:Ai,speed:f32,debug:bool,friendly_fire:bool,allies:u8,allied_view:bool}
-impl Default for Settings{fn default()->Self{Self{ai:Ai::Sweep,speed:1.,debug:false,friendly_fire:false,allies:0,allied_view:false}}}
+struct Settings{ai:Ai,speed:f32,debug:bool,friendly_fire:bool,allies:u8,allied_view:bool,show_all_tanks:bool}
+impl Default for Settings{fn default()->Self{Self{ai:Ai::Sweep,speed:1.,debug:false,friendly_fire:false,allies:0,allied_view:false,show_all_tanks:true}}}
 fn pick_map(save:bool)->Option<std::path::PathBuf>{
     let d=FileDialog::new().add_filter("Tank Rust map",&["map"]);
     if save{d.set_file_name("level.map").save_file()}else{d.pick_file()}
@@ -88,18 +88,18 @@ fn pick_save(save:bool)->Option<std::path::PathBuf>{
     if save{d.set_file_name("campaign-save.json").save_file()}else{d.pick_file()}
 }
 fn save_session(session:&mut Option<Session>,settings:Settings,msg:&mut String){
-    if let Some(s)=session.as_mut(){s.set_defaults(settings.ai,settings.speed,settings.debug);s.game.friendly_fire=settings.friendly_fire;s.game.set_allies(settings.allies);if let Some(path)=pick_save(true){*msg=match s.save(&path){Ok(())=>format!("Saved {}",path.display()),Err(e)=>e};}}
+    if let Some(s)=session.as_mut(){s.set_defaults(settings.ai,settings.speed,settings.debug);s.allied_view=settings.allied_view;s.show_all_tanks=settings.show_all_tanks;s.game.friendly_fire=settings.friendly_fire;s.game.set_allies(settings.allies);if let Some(path)=pick_save(true){*msg=match s.save(&path){Ok(())=>format!("Saved {}",path.display()),Err(e)=>e};}}
     else{*msg="No campaign to save".into();}
 }
 fn load_session(session:&mut Option<Session>,settings:&mut Settings,msg:&mut String)->bool{
     let Some(path)=pick_save(false)else{return false;};
     match Session::load(&path){
-        Ok(s)=>{*settings=Settings{ai:s.game.ai,speed:s.speed,debug:s.debug,friendly_fire:s.game.friendly_fire,allies:s.game.ally_count,allied_view:false};*session=Some(s);*msg="Campaign restored (paused)".into();true}
+        Ok(s)=>{*settings=Settings{ai:s.game.ai,speed:s.speed,debug:s.debug,friendly_fire:s.game.friendly_fire,allies:s.game.ally_count,allied_view:s.allied_view,show_all_tanks:s.show_all_tanks};*session=Some(s);*msg="Campaign restored (paused)".into();true}
         Err(e)=>{*msg=e;false}
     }
 }
 fn new_session(s:Result<Session,String>,session:&mut Option<Session>,settings:Settings,msg:&mut String)->bool{
-    match s{Ok(mut s)=>{s.set_defaults(settings.ai,settings.speed,settings.debug);s.game.friendly_fire=settings.friendly_fire;s.game.set_allies(settings.allies);*session=Some(s);*msg="New campaign ready (paused)".into();true},Err(e)=>{*msg=e;false}}
+    match s{Ok(mut s)=>{s.set_defaults(settings.ai,settings.speed,settings.debug);s.allied_view=settings.allied_view;s.show_all_tanks=settings.show_all_tanks;s.game.friendly_fire=settings.friendly_fire;s.game.set_allies(settings.allies);*session=Some(s);*msg="New campaign ready (paused)".into();true},Err(e)=>{*msg=e;false}}
 }
 fn active<'a>(session:&'a mut Option<Session>,practice:&'a mut Option<Game>,is_practice:bool)->Option<&'a mut Game>{
     if is_practice{practice.as_mut()}else{session.as_mut().map(|s|&mut s.game)}
@@ -158,8 +158,9 @@ async fn main(){
             Screen::Menu=>{
                 txt("CAMPAIGN COMMAND",48.,121.,34.,ACCENT);
                 txt("Defend the headquarters. Earn credits. Replace your tank.",48.,156.,22.,MUTED);
-                if button("CONTINUE",48.,194.,340.,48.,false){
-                    if session.is_some()||load_session(&mut session,&mut settings,&mut msg){screen=Screen::Play;is_practice=false;paused=true;}
+                if button("CONTINUE",48.,194.,340.,48.,false)
+                    && (session.is_some()||load_session(&mut session,&mut settings,&mut msg)){
+                    screen=Screen::Play;is_practice=false;paused=true;
                 }
                 if button("NEW GAME  /  BUILT-IN CAMPAIGN",48.,252.,340.,48.,false)&&new_session(Session::bundled(),&mut session,settings,&mut msg){screen=Screen::Play;is_practice=false;paused=true;}
                 if button("OPEN CAMPAIGN FILE",48.,310.,340.,48.,false){
@@ -189,18 +190,19 @@ async fn main(){
                 txt("Sweep: explore unknown terrain.",370.,225.,20.,MUTED);
                 txt("Hunt: pursue last observed hostile.",370.,258.,20.,MUTED);
                 txt(&format!("Simulation speed: {:.2}x",settings.speed),48.,348.,23.,INK);slider(60.,380.,320.,&mut settings.speed);
-                if button(if settings.debug{"AI overlay: ON"}else{"AI overlay: OFF"},48.,420.,280.,38.,settings.debug){settings.debug=!settings.debug;}
+                if button(if settings.debug{"AI overlay: ON"}else{"AI overlay: OFF"},48.,420.,280.,38.,settings.debug){settings.debug= !settings.debug;}
                 txt("Fog, remembered terrain, contacts and movement targets.",370.,443.,18.,MUTED);
-                if button(if settings.allied_view{"Overlay: ALLIED TEAM"}else{"Overlay: ENEMY TEAM"},48.,464.,280.,34.,settings.allied_view){settings.allied_view=!settings.allied_view;}
-                if button(if settings.friendly_fire{"Friendly damage: ON"}else{"Friendly damage: OFF"},370.,310.,290.,36.,settings.friendly_fire){settings.friendly_fire=!settings.friendly_fire;}
+                if button(if settings.allied_view{"Overlay: ALLIED TEAM"}else{"Overlay: ENEMY TEAM"},48.,464.,280.,34.,settings.allied_view){settings.allied_view= !settings.allied_view;}
+                if button(if settings.friendly_fire{"Friendly damage: ON"}else{"Friendly damage: OFF"},370.,310.,290.,36.,settings.friendly_fire){settings.friendly_fire= !settings.friendly_fire;}
                 txt("Friendly tanks always block shells.",370.,371.,17.,MUTED);
                 txt("AI allies (next deployment)",370.,402.,20.,INK);
                 let ally_labels=["Solo","1 allied tank","2 allied tanks"];
                 if let Some(i)=dropdown("allies",&mut open,&ally_labels,settings.allies as usize,370.,455.,290.){settings.allies=i as u8;}
+                if button(if settings.show_all_tanks{"Fog tanks: SHOW ALL"}else{"Fog tanks: VISIBLE ONLY"},48.,506.,280.,34.,settings.show_all_tanks){settings.show_all_tanks = !settings.show_all_tanks;}
                 if button("BACK",48.,570.,200.,42.,false){screen=settings_back;open=None;}
             }
             Screen::Play=>{
-                if is_key_pressed(KeyCode::P){paused=!paused;}
+                if is_key_pressed(KeyCode::P){paused= !paused;}
                 let garage_key=is_key_pressed(KeyCode::F3);
                 if is_key_pressed(KeyCode::F4){settings_back=Screen::Play;screen=Screen::Settings;paused=true;}
                 let mut save=false;let mut advance=false;
@@ -211,7 +213,8 @@ async fn main(){
                     if garage_key{if g.can_buy(){screen=Screen::Garage;paused=true;}else{msg="Garage locked until death or mission end".into();}}
                     if !paused&&screen==Screen::Play{
                         accumulator=(accumulator+get_frame_time().min(0.1)*settings.speed).min(0.35);
-                        let controls=input();while accumulator>=STEP{let alive=g.player.is_some();g.update(controls,STEP);accumulator-=STEP;if alive&&g.player.is_none(){paused=true;accumulator=0.;msg=if g.lives>0{"Tank destroyed. F3 to buy, P to deploy."}else{"No lives remaining."}.into();break;}if g.status!=Status::Playing{paused=true;accumulator=0.;break;}}
+                        let controls=input();while accumulator>=STEP{let alive=g.player.is_some();g.update(controls,STEP);accumulator-=STEP;if alive&&g.player.is_none(){paused=true;accumulator=0.;msg=if g.lives>0{"Tank destroyed. F3 to buy, P to deploy."}else{"No lives remaining."}.into();break;}
+                            if g.status!=Status::Playing{paused=true;accumulator=0.;break;}}
                     }else{accumulator=0.;}
                     map_draw(&g.map,false);
                     if settings.debug{
@@ -225,6 +228,14 @@ async fn main(){
                                 draw_rectangle(px,py,CELL,CELL,col);
                             }else{draw_rectangle(px,py,CELL,CELL,Color::from_rgba(4,8,12,255));}
                         }}
+                        // Keep the objective visible without writing it into AI memory.
+                        if g.base_alive{
+                            for(x,y)in g.map.find(Tile::Base){
+                                let px=OX+x as f32*CELL;let py=OY+y as f32*CELL;
+                                tile_graphic(Tile::Base,px,py,2.*CELL,false);
+                                draw_rectangle_lines(px,py,2.*CELL,2.*CELL,1.5,ACCENT);
+                            }
+                        }
                         if let Some((x,y))=k.recent_contact(g.tick()){
                             let q=vec2(OX+(x as f32+0.5)*CELL,OY+(y as f32+0.5)*CELL);
                             draw_circle_lines(q.x,q.y,9.,2.,ORANGE);
@@ -243,9 +254,18 @@ async fn main(){
                             }
                         }
                     }
-                    if let Some(p)=&g.player{tank_draw(p,true);}
-                    for a in &g.allies{tank_draw(a,true);let p=a.center()+vec2(OX,OY);draw_circle_lines(p.x,p.y,19.,1.5,SKYBLUE);}
-                    for e in &g.enemies{tank_draw(e,false);}
+                    let show_all = !settings.debug||settings.show_all_tanks;
+                    if let Some(p)=&g.player{
+                        if g.tank_visible(p,true,settings.allied_view,show_all){tank_draw(p,true);}
+                    }
+                    for a in &g.allies{
+                        if g.tank_visible(a,true,settings.allied_view,show_all){
+                            tank_draw(a,true);let p=a.center()+vec2(OX,OY);draw_circle_lines(p.x,p.y,19.,1.5,SKYBLUE);
+                        }
+                    }
+                    for e in &g.enemies{
+                        if g.tank_visible(e,false,settings.allied_view,show_all){tank_draw(e,false);}
+                    }
                     for b in &g.bullets{let p=b.pos+vec2(OX,OY);draw_circle(p.x,p.y,if b.damage>1{4.}else{2.8},if b.friendly{YELLOW}else{ORANGE});}
                     if !settings.debug{for(x,y)in g.map.find(Tile::Forest){draw_rectangle(OX+x as f32*CELL,OY+y as f32*CELL,CELL,CELL,Color::from_rgba(35,88,39,125));}}
                     txt(if is_practice{"PRACTICE"}else{&campaign_title},SX+14.,94.,23.,ACCENT);
@@ -254,7 +274,7 @@ async fn main(){
                     txt(&format!("Hostiles {} / Allies {}",g.total_enemies-g.kills,g.allies.len()),SX+14.,178.,19.,INK);
                     txt(&format!("Credits: {}",g.credits),SX+14.,205.,22.,ACCENT);
                     txt(if g.base_alive{"HQ ONLINE"}else{"HQ DESTROYED"},SX+14.,233.,20.,if g.base_alive{GREEN}else{RED});
-                    if button(if paused{"PLAY  /  P"}else{"PAUSE  /  P"},SX+12.,248.,200.,34.,paused){paused=!paused;}
+                    if button(if paused{"PLAY  /  P"}else{"PAUSE  /  P"},SX+12.,248.,200.,34.,paused){paused= !paused;}
                     txt(&format!("Time {:.2}x",settings.speed),SX+14.,310.,20.,INK);slider(SX+22.,332.,180.,&mut settings.speed);
                     if button(if g.can_buy(){"F3 / GARAGE"}else{"GARAGE LOCKED"},SX+12.,350.,200.,32.,false){if g.can_buy(){screen=Screen::Garage;paused=true;}else{msg="Garage locked until death or mission end".into();}}
                     if button("F4 / SETTINGS",SX+12.,388.,200.,32.,false){settings_back=Screen::Play;screen=Screen::Settings;paused=true;}
@@ -317,7 +337,7 @@ async fn main(){
                 if let Some(i)=dropdown("roster",&mut open,&labels,roster_kind,48.,164.,260.){roster_kind=i;}
                 txt("Number of tanks to append",48.,348.,20.,INK);adjust(&mut roster_count,1,1,100,48.,362.);
                 if button("ADD TO ROSTER",48.,408.,260.,36.,false){
-                    if m.roster.len()+roster_count as usize<=100{m.roster.extend(std::iter::repeat(TankKind::ALL[roster_kind]).take(roster_count as usize));}else{msg="Maximum 100 enemies".into();}
+                    if m.roster.len()+roster_count as usize<=100{m.roster.extend(std::iter::repeat_n(TankKind::ALL[roster_kind],roster_count as usize));}else{msg="Maximum 100 enemies".into();}
                 }
                 if button("REMOVE LAST TANK",48.,452.,260.,34.,false){m.roster.pop();}
                 if button("CLEAR ROSTER",48.,494.,260.,34.,false){m.roster.clear();}

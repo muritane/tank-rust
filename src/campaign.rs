@@ -8,7 +8,10 @@ struct Manifest{name:String,levels:Vec<String>}
 pub struct Session{
     version:u32,pub name:String,levels:Vec<String>,pub index:usize,pub game:Game,
     pub speed:f32,pub debug:bool,
+    #[serde(default)] pub allied_view:bool,
+    #[serde(default="default_show_all_tanks")] pub show_all_tanks:bool,
 }
+fn default_show_all_tanks()->bool{true}
 impl Session{
     pub fn bundled()->Result<Self,String>{
         Self::new("First campaign".into(),vec![include_str!("../maps/01.map").into(),include_str!("../maps/02.map").into()])
@@ -23,7 +26,7 @@ impl Session{
     fn new(name:String,levels:Vec<String>)->Result<Self,String>{
         for level in &levels{Map::parse(level)?.validate()?;}
         let game=Game::new(Map::parse(levels.first().ok_or("Empty campaign")?)?,TankKind::Standard)?;
-        Ok(Self{version:1,name,levels,index:0,game,speed:1.,debug:false})
+        Ok(Self{version:1,name,levels,index:0,game,speed:1.,debug:false,allied_view:false,show_all_tanks:true})
     }
     pub fn count(&self)->usize{self.levels.len()}
     pub fn advance(&mut self)->Result<(),String>{

@@ -52,7 +52,7 @@ impl Map {
             let k=TankKind::parse(id.trim()).ok_or_else(||format!("Unknown tank '{id}'"))?;
             let n=n.trim().parse::<usize>().map_err(|_|"Invalid enemy count")?;
             if n==0||n>100||out.len()+n>100{return Err("Enemy roster must contain 1-100 tanks".into());}
-            out.extend(std::iter::repeat(k).take(n));
+            out.extend(std::iter::repeat_n(k,n));
         }
         if out.is_empty(){return Err("Enemy roster is empty".into());}
         Ok(out)
@@ -121,9 +121,9 @@ impl Map {
     /// AI uses small-cell anchors; tank positions themselves are integer pixels.
     pub fn distances(&self)->[[u16;W];H]{
         let mut d=[[UNREACHABLE;W];H];let mut q=VecDeque::new();
-        for y in 0..H{for x in 0..W{
+        for (y,row) in d.iter_mut().enumerate(){for (x,distance) in row.iter_mut().enumerate(){
             let c=(x,y);
-            if self.fits(anchor(c),true)&&self.base_direction(c).is_some(){d[y][x]=0;q.push_back(c);}
+            if self.fits(anchor(c),true)&&self.base_direction(c).is_some(){*distance=0;q.push_back(c);}
         }}
         while let Some(c)=q.pop_front(){
             for (dx,dy) in DIRECTIONS{if let Some(n)=offset(c,dx,dy){
