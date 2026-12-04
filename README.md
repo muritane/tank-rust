@@ -19,7 +19,17 @@ A campaign manifest is JSON, for example [maps/campaign.json](maps/campaign.json
 
 ## Economy
 
-Start with the free Standard tank. Enemy bounties are credited immediately; victory adds the mission bonus. Open the garage during a battle (simulation pauses) to buy a replacement vehicle. There is only one active tank: replacing or destroying it loses the previous vehicle, with no resale. On death, the next tank is Standard for free, or buy a replacement before or after respawn if affordable. Lives are per mission; credits and the surviving selected tank type carry to the next mission, with full armor. Practice games never change the campaign bank or progress.
+Start with the free Standard tank. Enemy bounties are credited immediately; victory adds the mission bonus. The garage is accessible only before the first simulation tick, after player destruction while a life remains, or after mission completion. On death the game pauses so the player can choose a paid replacement, or resume to deploy the free Standard tank. There is only one active player vehicle; no mid-battle tank changes, resale or repair exploit. A surviving tank type and credits carry to the next mission (full armor and three lives). Allied kills earn team credits; enemy self-inflicted kills count toward mission completion but earn no player credits. Practice games never change the campaign bank or progress.
+
+## Team AI and fog of war
+
+Settings offers three modes: HQ assault, Explore / sweep and Hunt player. Each team maintains its own shared terrain memory, last observed hostile contact (expires after ten seconds), and visited anchors. Tanks perceive terrain directionally (up to seven cells forward, three to the sides, one behind); brick, steel, HQ and forest occlude vision. Forest conceals tanks beyond close range. Water is visible through, but blocks movement. Unknown cells are optimistic candidates; physical contact reveals obstacles and shell impacts update the shooter's team knowledge. AI does not use the true map distance field to plan.
+
+A frontier planner prioritizes unknown regions or remembered targets and avoids teammates' current hulls and reserved next positions. When blocked it learns terrain or backs off and replans. Shooting requires an observed aligned hostile, known enemy HQ or encountered brick. A conservative friendly firing-lane check is applied even with friendly damage disabled. Friendly tanks intercept shells in either mode; optional friendly damage affects tanks and the player's HQ. Shots already in flight can still hit a teammate crossing the firing lane.
+
+Optional AI allies: choose Solo, 1 or 2 allied tanks in Settings. The choice applies to the next deployment before its first tick. Two allies plus the human can face up to three active enemy tanks, with the remaining enemy roster still spawning in waves. Allies share the same planner, protect their side, have finite lives (no automatic respawn), and earn team credits. This is not a symmetric deathmatch: the original HQ-defense objective remains.
+
+The debug overlay can show either team's unknown terrain (dark), remembered cells (dim), recently observed cells (blue), remembered contact (orange), sensor directions (blue lines) and next movement targets (green). The Settings option **Fog tanks: Show all / Visible only** controls whether all tanks remain visible for debugging (default) or opposing tanks require a current directional line of sight from the selected team. The selected team’s own tanks always remain visible. Remembered contacts are still shown; the normal non-fog view is unchanged. The HQ is always drawn at its full size while intact, independently of AI discovery. Both overlay perspective and tank visibility preference are saved in campaign files; existing saves default to Show all. Fog/AI memory and team settings are persisted in campaign saves; older saves load with empty team knowledge and no allies. The AI remains an experimental heuristic; it is not guaranteed to explore every cell or solve every traffic deadlock.
 
 ## Controls
 
@@ -28,7 +38,7 @@ Start with the free Standard tank. Enemy bounties are credited immediately; vict
 | WASD / arrows | Move or turn |
 | Space | Fire |
 | P | Play/pause |
-| F3 | Garage (in battle) |
+| F3 | Garage (deployment / death / mission completion) |
 | F4 | Settings (in battle) |
 | Esc | Back / pause |
 | F5 | Playtest (editor) |
@@ -38,7 +48,7 @@ Start with the free Standard tank. Enemy bounties are credited immediately; vict
 | 1–8 | Select tile (editor) |
 | Left/right mouse | Paint/erase (editor) |
 
-Use the time slider (0.25x–3x) to change simulation speed; the simulation still runs at fixed 120 Hz ticks. Settings offers HQ assault, Explore / sweep (prefers less-visited terrain anchors), and Hunt player (local pursuit heuristic). The optional overlay shows visited anchors and current movement targets. These are simple experimental AI strategies, not perfect coverage or full pursuit pathfinding.
+Use the time slider (0.25x–3x) to change simulation speed; the simulation still runs at fixed 120 Hz ticks. Settings offers team AI modes and an optional fog/vision overlay.
 
 Tank classes have individual projectile speeds, damage, reload, armor and movement speeds.
 
@@ -77,6 +87,7 @@ See [maps/01.map](maps/01.map) for a complete map. Enemy groups spawn in order, 
 - `src/map.rs`: terrain, map file format, full-hull collision and navigation.
 - `src/tank.rs`: shared tank catalog.
 - `src/game.rs`: fixed-step simulation, combat, AI, economy.
+- `src/ai.rs`: perception, shared knowledge and frontier routing.
 - `src/main.rs`: renderer, menu, settings, editor, garage, native file dialogs.
 
 Run `cargo fmt --all`, `cargo clippy --all-targets`, `cargo test --all-targets`, and `cargo build --release`. CI builds on Windows and Linux. Rustfmt is initially advisory. See [CONTRIBUTING.md](CONTRIBUTING.md).

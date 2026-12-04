@@ -1,6 +1,11 @@
 //! Shared catalog: player purchases and enemy spawns use the same definitions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum TankKind { Standard, Scout, Heavy, Assault }
+pub enum TankKind {
+    Standard,
+    Scout,
+    Heavy,
+    Assault,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Specs {
@@ -14,13 +19,63 @@ pub struct Specs {
 }
 impl TankKind {
     pub const ALL: [Self; 4] = [Self::Standard, Self::Scout, Self::Heavy, Self::Assault];
-    pub fn name(self) -> &'static str { match self { Self::Standard=>"Standard", Self::Scout=>"Scout", Self::Heavy=>"Heavy", Self::Assault=>"Assault" } }
-    pub fn id(self) -> &'static str { match self { Self::Standard=>"standard", Self::Scout=>"scout", Self::Heavy=>"heavy", Self::Assault=>"assault" } }
-    pub fn parse(id: &str) -> Option<Self> { Self::ALL.into_iter().find(|k| k.id() == id) }
-    pub fn specs(self) -> Specs { match self {
-        Self::Standard => Specs { speed:132, hp:2, damage:1, projectile_speed:360, reload:40, price:0, bounty:60 },
-        Self::Scout => Specs { speed:180, hp:1, damage:1, projectile_speed:480, reload:31, price:150, bounty:40 },
-        Self::Heavy => Specs { speed:84, hp:4, damage:2, projectile_speed:300, reload:65, price:350, bounty:100 },
-        Self::Assault => Specs { speed:108, hp:2, damage:2, projectile_speed:540, reload:28, price:500, bounty:120 },
-    } }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Scout => "Scout",
+            Self::Heavy => "Heavy",
+            Self::Assault => "Assault",
+        }
+    }
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Scout => "scout",
+            Self::Heavy => "heavy",
+            Self::Assault => "assault",
+        }
+    }
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.id() == id)
+    }
+    pub fn specs(self) -> Specs {
+        match self {
+            Self::Standard => Specs {
+                speed: 132,
+                hp: 2,
+                damage: 1,
+                projectile_speed: 360,
+                reload: 40,
+                price: 0,
+                bounty: 60,
+            },
+            Self::Scout => Specs {
+                speed: 180,
+                hp: 1,
+                damage: 1,
+                projectile_speed: 480,
+                reload: 31,
+                price: 150,
+                bounty: 40,
+            },
+            Self::Heavy => Specs {
+                speed: 84,
+                hp: 4,
+                damage: 2,
+                projectile_speed: 300,
+                reload: 65,
+                price: 350,
+                bounty: 100,
+            },
+            Self::Assault => Specs {
+                speed: 108,
+                hp: 2,
+                damage: 2,
+                projectile_speed: 540,
+                reload: 28,
+                price: 500,
+                bounty: 120,
+            },
+        }
+    }
 }
