@@ -2,6 +2,9 @@
 
 ## Unreleased / v0.7
 
+- Replace generic terrain coverage with objective-specific searches for hostile tanks and HQ; reject impossible footprints, age visual checks independently of terrain memory, suppress searches for confident targets.
+- Fix velocity-estimate floating point comparison reported by CI.
+
 - Tank-specific recon/fighter/breaker/siege role weights; tracked opponent motion and confidence, inferred HQ candidates, targeted fortification investigation.
 - Optional HQ for elimination-only maps; preserved asymmetric campaign victory rules.
 - Role and belief debugging overlay, backward-compatible tracking IDs and save defaults.
