@@ -13,22 +13,39 @@ const FORTIFICATION:usize=4;
 pub struct Knowledge{
     pub tiles:Vec<u8>,pub seen:Vec<u64>,pub visits:Vec<u32>,
     pub contact:Option<(Cell,u64)>,
+    #[serde(default)] pub tracks:Vec<Track>,
+    #[serde(default)] pub hq_estimates:Vec<HqEstimate>,
 }
 impl Default for Knowledge{
-    fn default()->Self{Self{tiles:vec![0;W*H],seen:vec![0;W*H],visits:vec![0;W*H],contact:None}}
+    fn default()->Self{Self{tiles:vec![0;W*H],seen:vec![0;W*H],visits:vec![0;W*H],contact:None,tracks:Vec::new(),hq_estimates:Vec::new()}}
 }
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
-pub enum Intent{#[default] Explore,Hunt,Assault,Guard,Pickup,Patrol,Yield}
+pub enum Intent{#[default] Explore,Hunt,Assault,Guard,Pickup,Patrol,Yield,Investigate}
 impl Intent{
-    pub fn label(self)->&'static str{match self{Self::Explore=>"Explore",Self::Hunt=>"Intercept",Self::Assault=>"Assault HQ",Self::Guard=>"Guard HQ",Self::Pickup=>"Upgrade",Self::Patrol=>"Patrol",Self::Yield=>"Yield"}}
+    pub fn label(self)->&'static str{match self{Self::Explore=>"Explore",Self::Hunt=>"Intercept",Self::Assault=>"Assault HQ",Self::Guard=>"Guard HQ",Self::Pickup=>"Upgrade",Self::Patrol=>"Patrol",Self::Yield=>"Yield",Self::Investigate=>"Search HQ"}}
 }
 #[derive(Clone,Copy)]
 pub struct PlanPolicy{
     pub mode:Ai,pub friendly:bool,pub siege:bool,pub hq:Option<Cell>,
     pub pickup:Option<(Cell,i32)>,pub heading:Dir,pub avoid:Option<Cell>,
     pub local_contact:Option<Cell>,
+    pub kind:TankKind,pub has_hq:bool,
 }
 pub struct Plan{pub intent:Intent,pub route:Vec<Cell>}
+#[derive(Clone,Copy,Debug,Serialize,Deserialize)]
+pub struct Track {
+    pub id:u32,
+    pub position:Pos, // observed center, never a hidden position
+    pub velocity:(f32,f32), // pixels / simulation tick, estimated from two sightings
+    pub seen:u64,
+}
+#[derive(Clone,Copy,Debug,Serialize,Deserialize)]
+pub struct HqEstimate {
+    pub cell:Cell, // center of a possible HQ footprint, or observed HQ tile
+    pub confidence:u8, // heuristic score, not calibrated probability
+    pub confirmed:bool,
+    pub wall_evidence:u8,
+}
 fn distance(a:Cell,b:Cell)->usize{a.0.abs_diff(b.0)+a.1.abs_diff(b.1)}
 fn center_cell(c:Cell)->Cell{(c.0+map::FOOTPRINT/2,c.1+map::FOOTPRINT/2)}
 fn hq_distance(c:Cell,hq:Cell)->usize{
@@ -40,10 +57,78 @@ pub fn protected_wall(map:&Map,c:Cell,hq:Option<Cell>)->bool{
     hq.is_some_and(|b|map.segment_at(c).map_or_else(||hq_distance(c,b)<=FORTIFICATION,|s|s.cells().any(|n|hq_distance(n,b)<=FORTIFICATION)))
 }
 impl Knowledge{
-    pub fn valid(&self)->bool{self.tiles.len()==W*H&&self.seen.len()==W*H&&self.visits.len()==W*H&&self.tiles.iter().all(|&b|b==0||Tile::from_char(b as char).is_some())&&self.contact.is_none_or(|((x,y),_)|x<W&&y<H)}
+    pub fn valid(&self)->bool{self.tiles.len()==W*H&&self.seen.len()==W*H&&self.visits.len()==W*H&&self.tiles.iter().all(|&b|b==0||Tile::from_char(b as char).is_some())&&self.contact.is_none_or(|((x,y),_)|x<W&&y<H)&&self.tracks.len()<=128&&self.tracks.iter().all(|t|t.id>0&&t.position.0>=0&&t.position.1>=0&&t.position.0<W as i32*UNIT&&t.position.1<H as i32*UNIT&&t.velocity.0.is_finite()&&t.velocity.1.is_finite()&&t.velocity.0.abs()<=2.&&t.velocity.1.abs()<=2.)&&self.hq_estimates.len()<=3&&self.hq_estimates.iter().all(|h|h.cell.0<W&&h.cell.1<H&&h.confidence<=100)}
     pub fn learn(&mut self,c:Cell,t:Tile,tick:u64){let i=c.1*W+c.0;self.tiles[i]=t.ch()as u8;self.seen[i]=tick.saturating_add(1);}
     pub fn tile(&self,c:Cell)->Option<Tile>{Tile::from_char(self.tiles[c.1*W+c.0]as char)}
     pub fn recent_contact(&self,tick:u64)->Option<Cell>{self.contact.filter(|&(_,at)|tick.saturating_sub(at)<=MEMORY).map(|(c,_)|c)}
+    pub fn record(&mut self,id:u32,pos:Pos,tick:u64){
+        if id==0{return;}
+        if let Some(t)=self.tracks.iter_mut().find(|t|t.id==id){
+            if tick<=t.seen{return;}
+            let dt=(tick-t.seen)as f32;
+            let velocity=if dt<=120{(((pos.0-t.position.0)as f32/dt).clamp(-2.,2.),((pos.1-t.position.1)as f32/dt).clamp(-2.,2.))}else{(0.,0.)};
+            *t=Track{id,position:pos,velocity,seen:tick};
+        }else if self.tracks.len()<128{
+            self.tracks.push(Track{id,position:pos,velocity:(0.,0.),seen:tick});
+        }
+    }
+    pub fn prediction(&self,t:&Track,tick:u64)->Option<(Cell,u8)>{
+        let age=tick.saturating_sub(t.seen);
+        if age>MEMORY{return None;}
+        // Predict at most 1.5 seconds, and never through a remembered solid obstacle.
+        let horizon=(age+30).min(180)as f32;
+        let mut p=vec2(t.position.0 as f32,t.position.1 as f32);
+        let v=vec2(t.velocity.0,t.velocity.1);
+        let n=(horizon*v.length()/4.).ceil().max(1.)as usize;
+        for _ in 0..n{
+            let q=p+v*horizon/n as f32;
+            let Some(c)=crate::game::cell_at(q)else{break;};
+            let half=HULL as f32/2.;
+            let lo=crate::game::cell_at(q-vec2(half,half));
+            let hi=crate::game::cell_at(q+vec2(half-1.,half-1.));
+            let Some((lo,hi))=lo.zip(hi)else{break;};
+            if (lo.1..=hi.1).any(|y|(lo.0..=hi.0).any(|x|self.tile((x,y)).is_some_and(Tile::blocks_tank))){break;}
+            let _=c;
+            p=q;
+        }
+        let c=crate::game::cell_at(p)?;
+        Some((c,(100-age*90/MEMORY)as u8))
+    }
+    pub fn expected_hostile(&self,start:Cell,tick:u64)->Option<(Cell,u8)>{
+        self.tracks.iter().filter_map(|t|self.prediction(t,tick).map(|(c,confidence)|(c,confidence,t.id)))
+            .max_by_key(|&(c,confidence,id)|confidence as i32-distance(c,start)as i32*3+if id<=3{8}else{0})
+            .map(|(c,confidence,_)|(c,confidence))
+    }
+    /// HQ belief is derived solely from observed terrain. An unknown 3x3
+    /// footprint beside defensive walls is a candidate; seen empty cells rule it out.
+    pub fn refresh_hq_estimates(&mut self,has_hq:bool){
+        self.hq_estimates.clear();
+        if !has_hq{return;}
+        if let Some(i)=self.tiles.iter().position(|&b|b==b'B'){
+            self.hq_estimates.push(HqEstimate{cell:(i%W,i/W),confidence:100,confirmed:true,wall_evidence:0});
+            return;
+        }
+        let mut candidates=Vec::new();
+        for y in 0..=H-map::FOOTPRINT{for x in 0..=W-map::FOOTPRINT{
+            if (y..y+map::FOOTPRINT).any(|yy|(x..x+map::FOOTPRINT).any(|xx|self.tile((xx,yy)).is_some())){continue;}
+            let mut walls=0u8;let mut observed=0u8;
+            for dy in -2..=4{for dx in -2..=4{
+                if (0..3).contains(&dx)&&(0..3).contains(&dy){continue;}
+                if let Some(n)=map::offset((x,y),dx,dy){if let Some(tile)=self.tile(n){observed+=1;if tile.is_wall(){walls+=1;}}}
+            }}
+            // Require evidence before guessing. Favor wall clusters and the
+            // unknown space immediately behind them, not an arbitrary hidden HQ.
+            if walls<3{continue;}
+            let c=center_cell((x,y));
+            let confidence=(15+walls as u16*3+observed as u16/3).min(85)as u8;
+            candidates.push(HqEstimate{cell:c,confidence,confirmed:false,wall_evidence:walls});
+        }}
+        candidates.sort_by_key(|h|Reverse(h.confidence));
+        for h in candidates{
+            if self.hq_estimates.iter().all(|old|distance(old.cell,h.cell)>=5){self.hq_estimates.push(h);}
+            if self.hq_estimates.len()==3{break;}
+        }
+    }
     pub fn visit(&mut self,c:Cell){let i=c.1*W+c.0;self.visits[i]=self.visits[i].saturating_add(1);}
     fn entry_cost(&self,c:Cell,policy:PlanPolicy)->Option<u32>{
         if c.0+map::FOOTPRINT>W||c.1+map::FOOTPRINT>H{return None;}
@@ -55,7 +140,7 @@ impl Knowledge{
                 Some(t) if t.blocks_tank()=>{
                     if !t.can_demolish(policy.siege)||policy.friendly&&policy.hq.is_some_and(|b|hq_distance(n,b)<=FORTIFICATION+2){return None;}
                     // Charge for every obstructing cell and remaining damage stage.
-                    cost+=t.wall_stage().map_or(24,|(_,hp)|12*hp as u32);
+                    cost+=t.wall_stage().map_or(24,|(_,hp)|6*hp as u32)*policy.kind.role().demolition;
                 }
                 _=>{}
             }
@@ -74,8 +159,10 @@ impl Knowledge{
         let mut queue=BinaryHeap::new();let mut dist=vec![u32::MAX;W*H];let mut prev=vec![None;W*H];
         let si=start.1*W+start.0;dist[si]=0;queue.push(Reverse((0u32,si)));
         let enemy_hq:Vec<_>=(0..W*H).filter(|&i|self.tiles[i]==b'B').map(|i|(i%W,i/W)).collect();
-        let contact=policy.local_contact.or_else(||self.recent_contact(tick));
-        let freshness=if policy.local_contact.is_some(){30}else{self.contact.map_or(0,|(_,at)|30-(tick.saturating_sub(at).min(MEMORY)*30/MEMORY)as i32)};
+        let role=policy.kind.role();
+        let predicted=self.expected_hostile(center_cell(start),tick);
+        let contact=policy.local_contact.or(predicted.map(|(c,_)|c)).or_else(||self.recent_contact(tick));
+        let freshness=if policy.local_contact.is_some(){30}else{predicted.map_or(0,|(_,confidence)|confidence as i32*30/100)};
         let mut best:Option<(i32,usize,Intent)>=None;
         while let Some(Reverse((d,i)))=queue.pop(){
             if d!=dist[i]{continue;}
@@ -86,19 +173,28 @@ impl Knowledge{
                 let travel=d.min(10000)as i32;
                 let cover=(c.1..c.1+map::FOOTPRINT).flat_map(|y|(c.0..c.0+map::FOOTPRINT).map(move|x|(x,y))).filter(|&n|self.tile(n)==Some(Tile::Forest)).count() as i32;
                 let unknown=self.frontier(c);
-                let mut choices=vec![(if unknown>0{22+unknown.min(25)*2+if policy.mode==Ai::Sweep{12}else{0}}else{8},if unknown>0{Intent::Explore}else{Intent::Patrol})];
+                let mut choices=vec![(if unknown>0{22+unknown.min(25)*2+role.explore+if policy.mode==Ai::Sweep{12}else{0}}else{8},if unknown>0{Intent::Explore}else{Intent::Patrol})];
                 if let Some(target)=contact{
                     let gap=distance(p,target)as i32;
-                    choices.push((106+freshness+if policy.mode==Ai::Hunt{22}else{0}-gap*7+cover*2,Intent::Hunt));
+                    choices.push((106+freshness+role.fight+if policy.mode==Ai::Hunt{22}else{0}-gap*7+cover*2,Intent::Hunt));
                 }
                 if policy.friendly{
                     if let Some(hq)=policy.hq{
                         let gap=hq_distance(p,hq)as i32;
                         let threat=contact.map_or(0,|n|if hq_distance(n,hq)<=10{35}else{0});
-                        choices.push((66+threat+cover*3-(gap-5).abs()*9,Intent::Guard));
+                        choices.push((66+role.objective+threat+cover*3-(gap-5).abs()*9,Intent::Guard));
                     }
-                }else if let Some(gap)=enemy_hq.iter().map(|&b|distance(p,b)).min(){
-                    choices.push((120+if policy.mode==Ai::Assault{26}else{0}-gap as i32*7,Intent::Assault));
+                }else if policy.has_hq{
+                    if let Some(gap)=enemy_hq.iter().map(|&b|distance(p,b)).min(){
+                        choices.push((120+role.objective+if policy.mode==Ai::Assault{26}else{0}-gap as i32*7,Intent::Assault));
+                    }else{
+                        for h in &self.hq_estimates{
+                            if h.confirmed{continue;}
+                            let gap=distance(p,h.cell)as i32;
+                            // Inspect from several cells away instead of insisting on entering the suspected base.
+                            choices.push((38+role.objective+h.confidence as i32-(gap-4).abs()*9,Intent::Investigate));
+                        }
+                    }
                 }
                 if let Some((pickup,gain))=policy.pickup{
                     let gap=distance(c,pickup)as i32;
@@ -176,6 +272,17 @@ pub fn observe(k:&mut Knowledge,map:&Map,t:&Tank,hostiles:&[Tank],tick:u64){
         let q=vec2((x as f32+0.5)*UNIT as f32,(y as f32+0.5)*UNIT as f32);
         if in_cone(t,q)&&visible(map,p,q,false){k.learn((x,y),map.get((x,y)),tick);}
     }}
+    for enemy in hostiles.iter().filter(|e|detects(map,t,e)){
+        let q=enemy.center();k.record(enemy.id,(q.x as i32,q.y as i32),tick);
+    }
+    // Remove old tracks only when their last position is visibly empty.
+    // Do not infer the real position of an unseen vehicle.
+    k.tracks.retain(|track|{
+        if tick.saturating_sub(track.seen)>MEMORY{return false;}
+        if track.seen==tick{return true;}
+        let q=vec2(track.position.0 as f32,track.position.1 as f32);
+        !crate::game::cell_at(q).is_some_and(|c|map.get(c)!=Tile::Forest&&in_cone(t,q)&&visible(map,p,q,true))
+    });
     if let Some(enemy)=hostiles.iter().filter(|e|detects(map,t,e)).min_by(|a,b|p.distance_squared(a.center()).total_cmp(&p.distance_squared(b.center()))){
         if let Some(c)=crate::game::cell_at(enemy.center()){k.contact=Some((c,tick));}
     }else if let Some((c,at))=k.contact{
@@ -241,6 +348,22 @@ pub fn firing_direction(map:&Map,t:&Tank,hostiles:&[Tank],friends:&[Pos],friendl
 }
 /// Fire towards a remembered HQ only if its firing lane reaches the base or
 /// a wall this gun can remove. No true-map coordinates are given to enemies.
+pub fn investigate_fire(k:&Knowledge,map:&Map,t:&Tank,friends:&[Pos])->Option<Dir>{
+    if !matches!(t.kind,TankKind::Heavy|TankKind::Assault){return None;}
+    let p=t.center();
+    for h in k.hq_estimates.iter().filter(|h|!h.confirmed&&h.wall_evidence>=5&&h.confidence>=40){
+        let q=vec2((h.cell.0 as f32+0.5)*UNIT as f32,(h.cell.1 as f32+0.5)*UNIT as f32)-p;
+        for dir in Dir::ALL{
+            let d=dir.vec();let side=vec2(-d.y,d.x);
+            let dist=q.dot(d);
+            if dist>0.&&dist<=8.*UNIT as f32&&q.dot(side).abs()<=UNIT as f32*1.5
+                &&safe_fire(map,t,dir,friends,dist)&&shot_lane(map,t,dir,dist,false,None)==Shot::Wall{
+                return Some(dir);
+            }
+        }
+    }
+    None
+}
 pub fn hq_fire(k:&Knowledge,map:&Map,t:&Tank,friends:&[Pos])->Option<Dir>{
     let p=t.center();
     for dir in Dir::ALL{
@@ -283,7 +406,7 @@ mod tests {
 #[test]
 fn remembered_materials_and_protection(){
     let mut k=Knowledge::default();k.learn((4,4),Tile::ReinforcedDamaged,1);
-    let policy=PlanPolicy{mode:Ai::Sweep,friendly:false,siege:false,hq:None,pickup:None,heading:Dir::Down,avoid:None,local_contact:None};
+    let policy=PlanPolicy{mode:Ai::Sweep,friendly:false,siege:false,hq:None,pickup:None,heading:Dir::Down,avoid:None,local_contact:None,kind:TankKind::Standard,has_hq:true};
     assert!(k.entry_cost((3,3),policy).is_none());
     assert!(k.entry_cost((3,3),PlanPolicy{siege:true,..policy}).is_some());
     k.learn((4,4),Tile::Brick,2);
@@ -296,8 +419,38 @@ fn planner_returns_contiguous_route(){
     let mut k=Knowledge::default();
     for y in 0..H{for x in 0..W{k.learn((x,y),Tile::Floor,1);}}
     k.contact=Some(((20,20),1));
-    let p=PlanPolicy{mode:Ai::Sweep,friendly:false,siege:false,hq:None,pickup:None,heading:Dir::Down,avoid:None,local_contact:None};
+    let p=PlanPolicy{mode:Ai::Sweep,friendly:false,siege:false,hq:None,pickup:None,heading:Dir::Down,avoid:None,local_contact:None,kind:TankKind::Standard,has_hq:true};
     let route=k.plan((5,5),p,&[],1,0).unwrap();
     assert_eq!(route.intent,Intent::Hunt);assert!(route.route.len()>1);
     let mut prev=(5,5);for c in route.route{assert_eq!(distance(prev,c),1);prev=c;}
+}
+
+#[cfg(test)]
+#[test]
+fn target_prediction_uses_observations_and_stops_at_obstacles(){
+    let mut k=Knowledge::default();
+    k.record(1,(180,180),10);k.record(1,(198,180),22);
+    let track=k.tracks[0];let (p,confidence)=k.prediction(&track,34).unwrap();
+    assert!(p.0>11);assert!(confidence<100);
+    k.learn((13,10),Tile::Water,34);
+    assert!(k.prediction(&track,34).unwrap().0.0<=11);
+    assert!(k.prediction(&track,1300).is_none());
+}
+#[cfg(test)]
+#[test]
+fn hq_belief_revises_when_cells_are_observed(){
+    let mut k=Knowledge::default();
+    for x in 10..16{k.learn((x,10),Tile::Brick,1);}
+    k.refresh_hq_estimates(true);assert!(!k.hq_estimates.is_empty());
+    assert!(k.hq_estimates.iter().all(|h|!h.confirmed));
+    k.learn((12,12),Tile::Base,2);k.refresh_hq_estimates(true);
+    assert_eq!(k.hq_estimates.len(),1);assert!(k.hq_estimates[0].confirmed);
+    k.refresh_hq_estimates(false);assert!(k.hq_estimates.is_empty());
+}
+#[cfg(test)]
+#[test]
+fn tank_roles_have_distinct_priorities(){
+    assert!(TankKind::Scout.role().explore>TankKind::Standard.role().explore);
+    assert!(TankKind::Standard.role().fight>TankKind::Heavy.role().fight);
+    assert!(TankKind::Assault.role().objective>TankKind::Scout.role().objective);
 }

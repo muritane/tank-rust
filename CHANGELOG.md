@@ -2,6 +2,11 @@
 
 ## Unreleased / v0.7
 
+- Tank-specific recon/fighter/breaker/siege role weights; tracked opponent motion and confidence, inferred HQ candidates, targeted fortification investigation.
+- Optional HQ for elimination-only maps; preserved asymmetric campaign victory rules.
+- Role and belief debugging overlay, backward-compatible tracking IDs and save defaults.
+- Fix inherited graphics Clippy warning.
+
 - Cached multi-cell weighted routes, continuous pixel-budget movement, periodic tactical reassessment and temporary blocked-target avoidance.
 - Full-depth forward vision; tactical profiles bias exploration, interception, HQ assault/guard, patrol and pickup choices.
 - Material-aware demolition costs, allied HQ wall protection at firing and impact, cover-aware decisions.

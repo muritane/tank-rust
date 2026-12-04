@@ -460,8 +460,8 @@ impl Map {
         let p = self.find(Tile::Player);
         let b = self.find(Tile::Base);
         let e = self.find(Tile::Enemy);
-        if p.len() != 1 || b.len() != 1 || e.is_empty() {
-            return Err("Need one player, one HQ and at least one enemy spawn".into());
+        if p.len() != 1 || b.len() > 1 || e.is_empty() {
+            return Err("Need one player, at most one HQ and at least one enemy spawn".into());
         }
         if self.roster.is_empty() || self.roster.len() > 100 {
             return Err("Enemy roster must contain 1-100 tanks".into());
@@ -487,7 +487,21 @@ impl Map {
                 }
             }
         }
-        let d = self.distances();
+        let d=if b.is_empty(){
+            // Elimination-only maps must provide a potential tank-width path
+            // between the player and enemy spawns, including removable walls.
+            let mut d=[[UNREACHABLE;W];H];
+            let start=p[0];let mut q=VecDeque::new();
+            if self.fits(anchor(start),true){d[start.1][start.0]=0;q.push_back(start);}
+            while let Some(c)=q.pop_front(){
+                for(dx,dy)in DIRECTIONS{
+                    if let Some(n)=offset(c,dx,dy){
+                        if d[n.1][n.0]==UNREACHABLE&&self.fits(anchor(n),true){d[n.1][n.0]=d[c.1][c.0]+1;q.push_back(n);}
+                    }
+                }
+            }
+            d
+        }else{self.distances()};
         for c in p.into_iter().chain(e) {
             if !self.fits(anchor(c), false) {
                 return Err(format!(
@@ -498,7 +512,7 @@ impl Map {
             }
             if d[c.1][c.0] == UNREACHABLE {
                 return Err(format!(
-                    "Spawn at {},{} has no tank-width route to HQ",
+                    "Spawn at {},{} has no tank-width route to mission objective",
                     c.0 + 1,
                     c.1 + 1
                 ));

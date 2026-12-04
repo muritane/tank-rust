@@ -47,6 +47,7 @@ pub fn cell_at(p: Vec2) -> Option<Cell> {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tank {
+    #[serde(default)] pub id:u32,
     pub pos: Pos,
     pub dir: Dir,
     pub kind: TankKind,
@@ -69,6 +70,7 @@ pub struct Tank {
 impl Tank {
     fn new(c: Cell, dir: Dir, kind: TankKind) -> Self {
         Self {
+            id:0,
             pos: map::anchor(c),
             dir,
             kind,
@@ -213,6 +215,7 @@ pub struct Game {
     pub kills: usize,
     pub status: Status,
     pub base_alive: bool,
+    #[serde(default = "default_pickup_knowledge")] pub has_hq:bool,
     pub earned: u32,
     pub total_enemies: usize,
     pub kind: TankKind,
@@ -245,6 +248,7 @@ struct TeamContext<'a> {
     pickups: &'a [Pickup],
     pickups_known:bool,
     hq:Option<Cell>,
+    has_hq:bool,
     mode: Ai,
     friendly: bool,
     tick: u64,
@@ -255,7 +259,9 @@ impl Game {
         let player_spawn = map.find(Tile::Player)[0];
         let enemy_spawns = map.find(Tile::Enemy);
         let total_enemies = map.roster.len();
+        let has_hq=!map.find(Tile::Base).is_empty();
         let mut p = Tank::new(player_spawn, Dir::Up, kind);
+        p.id=1;
         p.shield = 180;
         Ok(Self {
             map,
@@ -269,7 +275,8 @@ impl Game {
             lives: 3,
             kills: 0,
             status: Status::Playing,
-            base_alive: true,
+            base_alive: has_hq,
+            has_hq,
             earned: 0,
             total_enemies,
             kind,
@@ -385,6 +392,7 @@ impl Game {
                     .any(|&s| map::overlaps(map::anchor(s), map::anchor(c)))
             {
                 let mut t = Tank::new(c, Dir::Up, TankKind::Standard);
+                t.id=10+self.allies.len() as u32;
                 t.shield = 180;
                 self.allies.push(t);
             }
@@ -430,7 +438,7 @@ impl Game {
             return Err("Invalid save counters or spawn coordinates".into());
         }
         if self.status == Status::Playing
-            && (!self.base_alive || self.lives == 0 || self.map.find(Tile::Base).len() != 1)
+            && (self.lives == 0 || (self.has_hq && (!self.base_alive || self.map.find(Tile::Base).len()!=1)) || (!self.has_hq && (self.base_alive||!self.map.find(Tile::Base).is_empty())))
         {
             return Err("Invalid active mission".into());
         }
@@ -457,6 +465,10 @@ impl Game {
                 return Err("Invalid saved tank".into());
             }
         }
+        // Older saves lack tracking IDs. Assign stable IDs without touching the map or RNG.
+        if let Some(p)=self.player.as_mut(){if p.id==0{p.id=4-self.lives;}}
+        for(i,t)in self.allies.iter_mut().enumerate(){if t.id==0{t.id=10+i as u32;}}
+        for(i,t)in self.enemies.iter_mut().enumerate(){if t.id==0{t.id=101+self.spawned as u32*8+i as u32;}}
         if self.player.as_ref().is_some_and(|t| t.kind != self.kind) {
             return Err("Active tank mismatch".into());
         }
@@ -509,7 +521,7 @@ impl Game {
         }
     }
     fn drive_team(team:&mut [Tank],knowledge:&mut Knowledge,bullets:&mut Vec<Bullet>,context:TeamContext<'_>){
-        let TeamContext{map,hostiles,player,pickups,pickups_known,hq,mode,friendly,tick}=context;
+        let TeamContext{map,hostiles,player,pickups,pickups_known,hq,has_hq,mode,friendly,tick}=context;
         let len=team.len();
         // Alternate priority so the first tank does not always win a reservation.
         for order in 0..len{
@@ -536,7 +548,10 @@ impl Game {
                     }else{
                         if t.cooldown==0{
                             let target=ai::firing_direction(map,t,hostiles,&friends,friendly,hq)
-                                .or_else(||if friendly{None}else{ai::hq_fire(knowledge,map,t,&friends)});
+                                .or_else(||if friendly||!has_hq{None}else{
+                                    ai::hq_fire(knowledge,map,t,&friends)
+                                        .or_else(||if t.intent==ai::Intent::Investigate{ai::investigate_fire(knowledge,map,t,&friends)}else{None})
+                                });
                             if let Some(dir)=target{
                                 t.dir=dir;
                                 Self::shoot(bullets,t,friendly,friendly);
@@ -555,8 +570,8 @@ impl Game {
                             }).max_by_key(|&(p,gain)|gain*2-(p.0.abs_diff(c.0)+p.1.abs_diff(c.1))as i32*4);
                             let local_contact=hostiles.iter().filter(|e|ai::detects(map,t,e))
                                 .min_by(|a,b|t.center().distance_squared(a.center()).total_cmp(&t.center().distance_squared(b.center())))
-                                .and_then(|e|cell_at(e.center()));
-                            let policy=ai::PlanPolicy{mode,friendly,siege:t.kind.specs().siege,hq,pickup,heading:t.dir,avoid,local_contact};
+                                .and_then(|e|knowledge.tracks.iter().find(|track|track.id==e.id).and_then(|track|knowledge.prediction(track,tick)).map(|(c,_)|c).or_else(||cell_at(e.center())));
+                            let policy=ai::PlanPolicy{mode,friendly,siege:t.kind.specs().siege,hq,pickup,heading:t.dir,avoid,local_contact,kind:t.kind,has_hq};
                             if let Some(plan)=knowledge.plan(c,policy,&reserved,tick,i+(tick/120)as usize){
                                 t.route=plan.route;t.intent=plan.intent;t.next_plan=tick.saturating_add(72);
                             }else{
@@ -649,6 +664,7 @@ impl Game {
             && self.clear(map::anchor(self.player_spawn))
         {
             let mut p = Tank::new(self.player_spawn, Dir::Up, self.kind);
+            p.id=4-self.lives;
             p.shield = 240;
             self.effects.push(Fx{pos:p.center(),kind:FxKind::Spawn,born:self.tick});
             self.player = Some(p);
@@ -662,7 +678,8 @@ impl Game {
                 .map(|i| self.enemy_spawns[(i + self.spawned) % n])
                 .find(|&c| self.clear(map::anchor(c)))
             {
-                let t=Tank::new(c,Dir::Down,self.map.roster[self.spawned]);
+                let mut t=Tank::new(c,Dir::Down,self.map.roster[self.spawned]);
+                t.id=100+self.spawned as u32*8;
                 self.effects.push(Fx{pos:t.center(),kind:FxKind::Spawn,born:self.tick});
                 self.enemies.push(t);
                 self.spawned += 1;
@@ -714,6 +731,7 @@ impl Game {
                     self.tick,
                 );
             }
+            self.enemy_knowledge.refresh_hq_estimates(self.has_hq);
         }
         let friendly: Vec<_> = self
             .player
@@ -732,7 +750,7 @@ impl Game {
                 hostiles: &friendly,
                 player: None,
                 pickups: &self.pickups,
-                pickups_known:self.pickups_known,hq:None,
+                pickups_known:self.pickups_known,hq:None,has_hq:self.has_hq,
                 mode: self.ai,
                 friendly: false,
                 tick: self.tick,
@@ -748,7 +766,7 @@ impl Game {
                 hostiles: &hostiles,
                 player: player_pos,
                 pickups: &self.pickups,
-                pickups_known:self.pickups_known,hq:own_hq,
+                pickups_known:self.pickups_known,hq:own_hq,has_hq:self.has_hq,
                 mode: self.ai,
                 friendly: true,
                 tick: self.tick,
@@ -1269,9 +1287,24 @@ fn continuous_navigation_spends_pixel_budget_across_waypoints(){
     let mut team=vec![Tank::new((2,12),Dir::Right,TankKind::Standard)];
     let mut bullets=vec![];
     for tick in 1..=120{
-        Game::drive_team(&mut team,&mut knowledge,&mut bullets,TeamContext{map:&map,hostiles:&[],player:None,pickups:&[],pickups_known:true,hq:None,mode:Ai::Sweep,friendly:false,tick});
+        Game::drive_team(&mut team,&mut knowledge,&mut bullets,TeamContext{map:&map,hostiles:&[],player:None,pickups:&[],pickups_known:true,hq:None,has_hq:false,mode:Ai::Sweep,friendly:false,tick});
     }
     assert_eq!(team[0].tread_distance,TankKind::Standard.specs().speed*2/3);
     assert!(team[0].pos.0>map::anchor((2,12)).0+UNIT*3);
     assert!(bullets.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn no_hq_mission_can_finish_and_resume(){
+    let mut m=Map::default_map();
+    let hq=m.find(Tile::Base)[0];m.paint(hq,Tile::Floor,map::Shape::Square);
+    m.roster=vec![TankKind::Standard];
+    let mut g=Game::new(m,TankKind::Standard).unwrap();
+    assert!(!g.has_hq);assert!(!g.base_alive);
+    let bytes=serde_json::to_string(&g).unwrap();let mut saved:Game=serde_json::from_str(&bytes).unwrap();saved.restore().unwrap();
+    g.update(Input::default(),STEP);
+    let enemy=&mut g.enemies[0];enemy.hp=1;let pos=enemy.center();
+    g.bullets.push(Bullet{pos,dir:Dir::Right,friendly:true,damage:1,siege:false,protect_hq:false,speed:360});
+    g.update(Input::default(),STEP);assert_eq!(g.status,Status::Won);
 }

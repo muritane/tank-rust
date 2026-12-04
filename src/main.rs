@@ -796,6 +796,23 @@ async fn main() {
                                 vec2(OX + (x as f32 + 0.5) * CELL, OY + (y as f32 + 0.5) * CELL);
                             draw_circle_lines(q.x, q.y, 9., 2., ORANGE);
                         }
+                        for track in &k.tracks{
+                            if let Some(((x,y),confidence))=k.prediction(track,g.tick()){
+                                let q=vec2(OX+(x as f32+0.5)*CELL,OY+(y as f32+0.5)*CELL);
+                                let last=vec2(OX+track.position.0 as f32,OY+track.position.1 as f32);
+                                let col=Color::from_rgba(255,176,68,confidence.saturating_mul(2));
+                                draw_line(last.x,last.y,q.x,q.y,1.5,col);
+                                draw_circle_lines(q.x,q.y,6.,2.,col);
+                            }
+                        }
+                        if !settings.allied_view{
+                            for h in &k.hq_estimates{
+                                let q=vec2(OX+(h.cell.0 as f32+0.5)*CELL,OY+(h.cell.1 as f32+0.5)*CELL);
+                                let col=if h.confirmed{GREEN}else{VIOLET};
+                                draw_circle_lines(q.x,q.y,HULL as f32/2.+4.,2.,col);
+                                txt(&format!("HQ {}",if h.confirmed{"seen".into()}else{format!("~{}",h.confidence)}),q.x-24.,q.y-31.,14.,col);
+                            }
+                        }
                         let team = if settings.allied_view {
                             &g.allies
                         } else {
@@ -822,10 +839,10 @@ async fn main() {
                                 draw_line(last.x,last.y,q.x,q.y,2.,GREEN);
                                 draw_circle_lines(q.x,q.y,3.,1.,GREEN);last=q;
                             }
-                            let label=e.intent.label();
-                            let w=measure_text(label,None,15,1.).width;
+                            let label=format!("{}: {}",e.kind.role().name,e.intent.label());
+                            let w=measure_text(&label,None,15,1.).width;
                             draw_rectangle(p.x-w/2.-3.,p.y-HULL as f32/2.-19.,w+6.,17.,Color::from_rgba(8,12,16,215));
-                            txt(label,p.x-w/2.,p.y-HULL as f32/2.-6.,15.,INK);
+                            txt(&label,p.x-w/2.,p.y-HULL as f32/2.-6.,15.,INK);
                         }
                     }
                     let show_all = !settings.debug || settings.show_all_tanks;
@@ -937,7 +954,9 @@ async fn main() {
                         ACCENT,
                     );
                     txt(
-                        if g.base_alive {
+                        if !g.has_hq {
+                            "ELIMINATION"
+                        } else if g.base_alive {
                             "HQ ONLINE"
                         } else {
                             "HQ DESTROYED"
@@ -945,7 +964,7 @@ async fn main() {
                         SX + 14.,
                         233.,
                         20.,
-                        if g.base_alive { GREEN } else { RED },
+                        if !g.has_hq || g.base_alive { GREEN } else { RED },
                     );
                     if button(
                         if paused { "PLAY  /  P" } else { "PAUSE  /  P" },
