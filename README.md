@@ -7,7 +7,7 @@ An independent, original-asset, Battle City–style remake prototype inspired by
 
 ## Run
 
-Install stable Rust from https://rustup.rs/. On Windows, use the MSVC toolchain and Visual Studio C++ Build Tools. On Debian/Ubuntu install `libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev`. Native file dialogs use rfd; Linux requires a running desktop with an XDG desktop portal and a file chooser backend.
+Install stable Rust from https://rustup.rs/. On Windows, use the MSVC toolchain and Visual Studio C++ Build Tools. On Debian/Ubuntu install `libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev libwayland-dev pkg-config`. Native file dialogs use rfd; Linux requires a running desktop with an XDG desktop portal and a file chooser backend.
 
     cargo run --release
 
@@ -19,7 +19,7 @@ A campaign manifest is JSON, for example [maps/campaign.json](maps/campaign.json
 
 ## Economy
 
-Start with the free Standard tank. Enemy bounties are credited immediately; victory adds the mission bonus. The garage is accessible only before the first simulation tick, after player destruction while a life remains, or after mission completion. On death the game pauses so the player can choose a paid replacement, or resume to deploy the free Standard tank. There is only one active player vehicle; no mid-battle tank changes, resale or repair exploit. A surviving tank type and credits carry to the next mission (full armor and three lives). Allied kills earn team credits; enemy self-inflicted kills count toward mission completion but earn no player credits. Practice games never change the campaign bank or progress.
+Start with the free Standard tank. Enemy bounties are credited immediately; victory adds the mission bonus. The garage is accessible only before the first simulation tick, after player destruction while a life remains, or after mission completion. On death the game pauses so the player can choose a paid replacement, or resume to deploy the free Standard tank. There is only one active player vehicle; no mid-battle purchases or resale. Mystery transformations are the only in-battle vehicle changes. A surviving tank type and credits carry to the next mission (full armor and three lives). Allied kills earn team credits; enemy self-inflicted kills count toward mission completion but earn no player credits. Practice games never change the campaign bank or progress.
 
 ## Team AI and fog of war
 
@@ -29,7 +29,7 @@ A frontier planner prioritizes unknown regions or remembered targets and avoids 
 
 Optional AI allies: choose Solo, 1 or 2 allied tanks in Settings. The choice applies to the next deployment before its first tick. Two allies plus the human can face up to three active enemy tanks, with the remaining enemy roster still spawning in waves. Allies share the same planner, protect their side, have finite lives (no automatic respawn), and earn team credits. This is not a symmetric deathmatch: the original HQ-defense objective remains.
 
-The debug overlay can show either team's unknown terrain (dark), remembered cells (dim), recently observed cells (blue), remembered contact (orange), sensor directions (blue lines) and next movement targets (green). The Settings option **Fog tanks: Show all / Visible only** controls whether all tanks remain visible for debugging (default) or opposing tanks require a current directional line of sight from the selected team. The selected team’s own tanks always remain visible. Remembered contacts are still shown; the normal non-fog view is unchanged. The HQ is always drawn at its full size while intact, independently of AI discovery. Both overlay perspective and tank visibility preference are saved in campaign files; existing saves default to Show all. Fog/AI memory and team settings are persisted in campaign saves; older saves load with empty team knowledge and no allies. The AI remains an experimental heuristic; it is not guaranteed to explore every cell or solve every traffic deadlock.
+The debug overlay can show either team's unknown terrain (dark), remembered cells (dim), recently observed cells (blue), remembered contact (orange), sensor directions (blue lines) and next movement targets (green). The Settings option **Fog tanks: Show all / Visible only** controls whether all tanks remain visible for debugging (default) or opposing tanks require a current directional line of sight from the selected team. The selected team’s own tanks always remain visible. Remembered contacts are still shown; the normal non-fog view is unchanged. The HQ is always drawn at its full size while intact, independently of AI discovery. Both overlay perspective and tank visibility preference are saved in campaign files; Fog/AI memory and team settings are persisted in campaign saves. v0.5 segmented-terrain saves are version 3; earlier live battle snapshots are explicitly rejected because the terrain geometry changed. The AI remains an experimental heuristic; it is not guaranteed to explore every cell or solve every traffic deadlock.
 
 ## Controls
 
@@ -45,36 +45,52 @@ The debug overlay can show either team's unknown terrain (dark), remembered cell
 | F6 | Save map (editor) |
 | F7 | Open map (editor) |
 | F8 | Mission setup (editor) |
-| 1–8 | Select tile (editor) |
+| 1–9 | Select tile (editor) |
+| Tab | Cycle terrain shape: 3×1, 1×3, 3×3 |
 | Left/right mouse | Paint/erase (editor) |
 
 Use the time slider (0.25x–3x) to change simulation speed; the simulation still runs at fixed 120 Hz ticks. Settings offers team AI modes and an optional fog/vision overlay.
 
-Tank classes have individual projectile speeds, damage, reload, armor and movement speeds.
+Tank classes have individual projectile speeds, damage, reload, armor and movement speeds. Wall demolition is an independent weapon attribute.
+
+| Tank | Armor | Tank damage | Cannon |
+|---|---:|---:|---|
+| Standard | 2 | 1 | Ordinary |
+| Scout | 1 | 1 | Ordinary |
+| Heavy | 4 | 2 | Ordinary |
+| Assault | 2 | 2 | Siege |
+
+Ordinary and reinforced walls each have three visible damage stages: intact, damaged and critical. Each qualifying shell advances one stage per hit on the entire segment; the third destroys the entire segment. Multiple samples of a shell touching one segment do not inflict multiple hits. All cannons damage brick, only siege cannons damage reinforced walls, and solid steel is indestructible. An ordinary heavy tank can therefore protect the reinforced walls around the HQ, even though its armor and anti-tank damage are high. AI navigation respects remembered wall materials and its current cannon. Stage changes are remembered by the team that hit them.
+
+## Mystery transformations
+
+Each enemy destroyed by the player or an ally attempts to drop one mystery crate on a random free 3×3 area. When no suitable area is available, no crate is placed. Outcomes are independently uniform over the four tank types (25% each, including the current type). The rolled tank model is shown by default (miniature sprite and name); Settings → Pickups switches to the question-mark presentation. This is a human-facing option saved in campaign files. Any human or AI tank can pick up a crate by moving its center into it, immediately replacing the current vehicle with a fully armored random type without changing credits or lives. A downgrade is just as possible as an upgrade. AI may pursue crates in its own directional vision; its policy still does not use the outcome. Crates do not expire and are saved with the rolled result and random generator state. Mission completion still ends combat, and unused crates do not carry to the next mission.
 
 ## Map workshop
 
 F6 and F7 open actual native OS file dialogs. Mission setup provides a tank-type dropdown, count stepper, append/remove/clear roster controls and victory bonus stepper. Playtest starts a separate practice game. Saving incomplete maps is allowed; playtesting requires validation.
 
-The battlefield has 40×30 terrain cells (18 pixels each), 32×32 pixel tank hulls and one-pixel integer movement. HQ and spawn anchors occupy a 2×2 terrain footprint (36×36 pixels); the editor clears the footprint when placing objects. Spawn footprints are displayed in play mode. HQ is solid throughout its footprint and destroyed by a hit anywhere inside it.
+The battlefield has 40×30 terrain cells (18 pixels each), 54×54 pixel tank hulls and one-pixel integer movement. HQ and spawn anchors occupy a 3×3 terrain footprint (54×54 pixels); the editor clears the footprint when placing objects. All walls, water and forest use 3×1, 1×3 or 3×3 terrain segments. The editor snaps terrain brushes to their selected shape and erases whole overlapping segments. Free ground and the underlying collision grid remain individual cells. A wall segment shares one material and damage state. Spawn footprints are displayed in play mode. HQ is solid throughout its footprint and destroyed by a hit anywhere inside it.
 
-## Map format v3
+## Map format v5
 
-Plain UTF-8/ASCII; three header lines followed by exactly 30 rows of 40 terrain characters.
+Plain UTF-8/ASCII; four header lines followed by exactly 30 rows of 40 terrain characters.
 
 ```text
-TANK-RUST 3
+TANK-RUST 5
 enemies=standard:4,scout:3,heavy:2,standard:2,assault:1
 bonus=200
+segments=3:5:S,19:5:V,19:26:H
 ```
 
-See [maps/01.map](maps/01.map) for a complete map. Enemy groups spawn in order, at most four concurrently. Roster count is 1–100. The previous v2 map format is accepted, with the HQ moved inward if necessary and its footprint cleared. Verify converted maps before playtesting. The old 26×20 v1 format is not supported.
+See [maps/01.map](maps/01.map) for a complete map. Enemy groups spawn in order, at most four concurrently. Roster count is 1–100. The segment header uses zero-based x:y:shape coordinates (H = 3×1, V = 1×3, S = 3×3); every terrain cell belongs to exactly one segment with a uniform tile state. Previous v2/v3/v4 layouts can be opened: old anchors are enlarged as needed, and terrain is grouped into matching rectangles first, then extended into open ground if possible. Leftover fragments that cannot form a full segment are removed. Review migrated layouts, especially narrow passages; keep a copy of the original. Overlapping converted anchors are rejected. Structural validation assumes potentially destructible walls can be removed, not that every tank can remove them. The old 26×20 v1 format is not supported.
 
 | Tile | Meaning |
 |---|---|
 | `.` | Ground |
-| `#` | Brick |
-| `X` | Steel |
+| `#` / `1` / `2` | Brick: intact / damaged / critical |
+| `R` / `r` / `3` | Reinforced: intact / damaged / critical |
+| `X` | Indestructible steel |
 | `~` | Water |
 | `+` | Forest |
 | `B` | HQ anchor |

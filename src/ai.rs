@@ -29,6 +29,12 @@ impl Default for Knowledge {
         }
     }
 }
+pub struct PlanPolicy {
+    pub mode: Ai,
+    pub friendly: bool,
+    pub siege: bool,
+    pub pickup: Option<Cell>,
+}
 impl Knowledge {
     pub fn valid(&self) -> bool {
         self.tiles.len() == W * H
@@ -57,16 +63,13 @@ impl Knowledge {
         let i = c.1 * W + c.0;
         self.visits[i] = self.visits[i].saturating_add(1);
     }
-    fn fits(&self, c: Cell) -> bool {
-        if c.0 + 1 >= W || c.1 + 1 >= H {
+    fn fits(&self, c: Cell, siege: bool) -> bool {
+        if c.0 + map::FOOTPRINT > W || c.1 + map::FOOTPRINT > H {
             return false;
         }
-        (c.1..c.1 + 2).all(|y| {
-            (c.0..c.0 + 2).all(|x| {
-                !matches!(
-                    self.tile((x, y)),
-                    Some(Tile::Steel | Tile::Water | Tile::Base)
-                )
+        (c.1..c.1 + map::FOOTPRINT).all(|y| {
+            (c.0..c.0 + map::FOOTPRINT).all(|x| {
+                self.tile((x,y)).is_none_or(|t|!t.blocks_tank()||t.can_demolish(siege))
             })
         })
     }
@@ -88,12 +91,12 @@ impl Knowledge {
     pub fn plan(
         &self,
         start: Cell,
-        mode: Ai,
-        friendly: bool,
+        policy: PlanPolicy,
         blocked: &[Pos],
         tick: u64,
         seed: usize,
     ) -> Option<Cell> {
+        let PlanPolicy{mode,friendly,siege,pickup}=policy;
         let mut q = VecDeque::from([start]);
         let mut dist = vec![u16::MAX; W * H];
         let mut first = vec![None; W * H];
@@ -114,6 +117,10 @@ impl Knowledge {
             if let Some(step) = first[i] {
                 let frontier = self.frontier(c) as i64;
                 let travel = d * 5;
+                let demolition = (c.1..c.1+map::FOOTPRINT)
+                    .flat_map(|y|(c.0..c.0+map::FOOTPRINT).map(move|x|(x,y)))
+                    .filter(|&n|self.tile(n).is_some_and(|t|t.can_demolish(siege)))
+                    .count() as i64*12;
                 let revisit = self.visits[i].min(40) as i64 * 4;
                 let hunt = target.map(|p| ((p.0.abs_diff(c.0) + p.1.abs_diff(c.1)) as i64) * 13);
                 let assault = if !friendly && mode == Ai::Assault {
@@ -124,7 +131,10 @@ impl Knowledge {
                 } else {
                     None
                 };
-                let score = travel + revisit + hunt.or(assault).unwrap_or(-frontier * 6);
+                // A currently visible mystery crate is attractive to either team, regardless of type.
+                let crate_score=pickup.map(|p|((p.0.abs_diff(c.0)+p.1.abs_diff(c.1)) as i64)*28);
+                let score=travel+revisit+demolition+crate_score.or(hunt).or(assault).unwrap_or(-frontier*6);
+                if pickup==Some(c){return Some(step);}
                 if best.is_none_or(|(old, _)| score < old) {
                     best = Some((score, step));
                 }
@@ -136,7 +146,7 @@ impl Knowledge {
                 };
                 let j = n.1 * W + n.0;
                 if dist[j] != u16::MAX
-                    || !self.fits(n)
+                    || !self.fits(n,siege)
                     || blocked.iter().any(|&p| map::overlaps(map::anchor(n), p))
                 {
                     continue;
@@ -163,7 +173,7 @@ pub fn in_cone(t: &Tank, p: Vec2) -> bool {
     }
 }
 fn opaque(t: Tile) -> bool {
-    matches!(t, Tile::Brick | Tile::Steel | Tile::Base | Tile::Forest)
+    t.is_wall() || matches!(t, Tile::Base | Tile::Forest)
 }
 /// The first opaque cell is visible, the cells beyond it are not.
 pub fn visible(map: &Map, from: Vec2, to: Vec2, concealed: bool) -> bool {
@@ -303,3 +313,7 @@ mod tests {
         assert!(k.tile((3, 2)).is_none());
     }
 }
+
+#[cfg(test)]
+#[test]
+fn remembered_reinforced_wall_requires_siege(){let mut k=Knowledge::default();k.learn((4,4),Tile::ReinforcedDamaged,1);assert!(!k.fits((3,3),false));assert!(k.fits((3,3),true));k.learn((4,4),Tile::Steel,2);assert!(!k.fits((3,3),true));}
