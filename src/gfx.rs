@@ -45,7 +45,8 @@ impl Canvas{
         let (mut x,mut y)=a;let (ex,ey)=b;
         let dx=(ex-x).abs();let dy=-(ey-y).abs();
         let sx=if x<ex{1}else{-1};let sy=if y<ey{1}else{-1};let mut err=dx+dy;
-        loop{self.pixel(x,y,c);if x==ex&&y==ey{break;}let e=2*err;if e>=dy{err+=dy;x+=sx;}if e<=dx{err+=dx;y+=sy;}}
+        loop{self.pixel(x,y,c);if x==ex&&y==ey{break;}let e=2*err;if e>=dy{err+=dy;x+=sx;}
+        if e<=dx{err+=dx;y+=sy;}}
     }
 }
 fn ground()->Canvas{

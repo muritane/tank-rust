@@ -91,6 +91,7 @@ impl Session {
         game.credits = self.game.credits;
         game.ai = self.game.ai;
         game.friendly_fire = self.game.friendly_fire;
+        game.pickups_known = self.reveal_pickups;
         game.set_allies(self.game.ally_count);
         self.game = game;
         self.index = next;

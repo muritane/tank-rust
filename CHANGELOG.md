@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased / v0.6
+## Unreleased / v0.7
+
+- Replace generic terrain coverage with objective-specific searches for hostile tanks and HQ; reject impossible footprints, age visual checks independently of terrain memory, suppress searches for confident targets.
+- Fix velocity-estimate floating point comparison reported by CI.
+
+- Tank-specific recon/fighter/breaker/siege role weights; tracked opponent motion and confidence, inferred HQ candidates, targeted fortification investigation.
+- Optional HQ for elimination-only maps; preserved asymmetric campaign victory rules.
+- Role and belief debugging overlay, backward-compatible tracking IDs and save defaults.
+- Fix inherited graphics Clippy warning.
+
+- Cached multi-cell weighted routes, continuous pixel-budget movement, periodic tactical reassessment and temporary blocked-target avoidance.
+- Full-depth forward vision; tactical profiles bias exploration, interception, HQ assault/guard, patrol and pickup choices.
+- Material-aware demolition costs, allied HQ wall protection at firing and impact, cover-aware decisions.
+- Revealed pickup utility evaluation and hidden pickup expected-value policy.
+- Debug route and intent visualization; compatible version 3 saves.
+
+## v0.6
 
 - Original retro sprite atlas with distinct tank hulls/turrets, moving treads, animated water, textured terrain and damage states.
 - Muzzle flash, directional shell graphics, impact sparks, explosions, smoke, spawn and transformation rings.
