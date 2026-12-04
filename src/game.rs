@@ -61,6 +61,10 @@ pub struct Tank {
     origin: Option<Cell>,
     #[serde(default)]
     stalled: u32,
+    #[serde(default)] pub route:Vec<Cell>,
+    #[serde(default)] pub intent:ai::Intent,
+    #[serde(default)] next_plan:u64,
+    #[serde(default)] avoid:Option<(Cell,u64)>,
 }
 impl Tank {
     fn new(c: Cell, dir: Dir, kind: TankKind) -> Self {
@@ -77,6 +81,7 @@ impl Tank {
             target: None,
             origin: None,
             stalled: 0,
+            route:Vec::new(),intent:ai::Intent::Explore,next_plan:0,avoid:None,
         }
     }
     pub fn center(&self) -> Vec2 {
@@ -90,6 +95,7 @@ impl Tank {
         self.hp=kind.specs().hp;
         self.cooldown=self.cooldown.max(kind.specs().reload);
         self.carry=0;
+        self.route.clear();self.next_plan=0;
     }
     fn timers(&mut self) {
         self.cooldown = self.cooldown.saturating_sub(1);
@@ -126,6 +132,7 @@ pub struct Bullet {
     pub friendly: bool,
     pub damage: u8,
     pub siege: bool,
+    #[serde(default)] pub protect_hq:bool,
     pub speed: u32,
 }
 mod vec2_serde {
@@ -221,6 +228,7 @@ pub struct Game {
     pub ally_count: u8,
     #[serde(default)]
     pub friendly_fire: bool,
+    #[serde(default = "default_pickup_knowledge")] pub pickups_known:bool,
     spawned: usize,
     spawn_timer: u32,
     respawn: u32,
@@ -228,12 +236,15 @@ pub struct Game {
     enemy_spawns: Vec<Cell>,
     tick: u64,
 }
+fn default_pickup_knowledge()->bool{true}
 /// Immutable inputs shared by one team's AI update.
 struct TeamContext<'a> {
     map: &'a Map,
     hostiles: &'a [Tank],
     player: Option<Pos>,
     pickups: &'a [Pickup],
+    pickups_known:bool,
+    hq:Option<Cell>,
     mode: Ai,
     friendly: bool,
     tick: u64,
@@ -269,6 +280,7 @@ impl Game {
             allies: vec![],
             ally_count: 0,
             friendly_fire: false,
+            pickups_known:true,
             spawned: 0,
             spawn_timer: 0,
             respawn: 0,
@@ -306,10 +318,10 @@ impl Game {
             if let Some(t)=self.player.as_mut().filter(|t|within(t)){
                 t.transform(pickup.kind);self.kind=pickup.kind;self.last_player_change=Some((pickup.kind,self.tick));
                 self.effects.push(Fx{pos:t.center(),kind:FxKind::Transform,born:self.tick});
-            }else if let Some(t)=self.allies.iter_mut().find(|t|within(t)){
+            }else if let Some(t)=self.allies.iter_mut().find(|t|within(t)&&(!self.pickups_known||ai::pickup_gain(t,pickup.kind,true)>0)){
                 t.transform(pickup.kind);
                 self.effects.push(Fx{pos:t.center(),kind:FxKind::Transform,born:self.tick});
-            }else if let Some(t)=self.enemies.iter_mut().find(|t|within(t)){
+            }else if let Some(t)=self.enemies.iter_mut().find(|t|within(t)&&(!self.pickups_known||ai::pickup_gain(t,pickup.kind,false)>0)){
                 t.transform(pickup.kind);
                 self.effects.push(Fx{pos:t.center(),kind:FxKind::Transform,born:self.tick});
             }else{self.pickups.push(pickup);}
@@ -438,6 +450,9 @@ impl Game {
                 || t.carry >= 120
                 || t.target.is_some_and(|c| !in_bounds(c))
                 || t.origin.is_some_and(|c| !in_bounds(c))
+                || t.route.len()>W*H||t.route.iter().any(|&(x,y)|x>W-map::FOOTPRINT||y>H-map::FOOTPRINT)
+                || t.route.windows(2).any(|p|p[0].0.abs_diff(p[1].0)+p[0].1.abs_diff(p[1].1)!=1)
+                || t.avoid.is_some_and(|(c,_)|!in_bounds(c))
             {
                 return Err("Invalid saved tank".into());
             }
@@ -476,7 +491,7 @@ impl Game {
                 .chain(self.allies.iter())
                 .any(|t| map::overlaps(t.pos, p))
     }
-    fn shoot(bullets: &mut Vec<Bullet>, t: &mut Tank, friendly: bool) {
+    fn shoot(bullets: &mut Vec<Bullet>, t: &mut Tank, friendly: bool,protect_hq:bool) {
         if t.cooldown == 0 {
             // Start at the muzzle; pixel substeps detect a wall immediately outside the hull.
             bullets.push(Bullet {
@@ -485,6 +500,7 @@ impl Game {
                 friendly,
                 damage: t.kind.specs().damage,
                 siege: t.kind.specs().siege,
+                protect_hq,
                 speed: t.kind.specs().projectile_speed,
             });
             let reload = t.kind.specs().reload;
@@ -492,192 +508,127 @@ impl Game {
             t.muzzle_flash=7;
         }
     }
-    fn drive_team(
-        team: &mut [Tank],
-        knowledge: &mut Knowledge,
-        bullets: &mut Vec<Bullet>,
-        context: TeamContext<'_>,
-    ) {
-        let TeamContext {
-            map,
-            hostiles,
-            player,
-            pickups,
-            mode,
-            friendly,
-            tick,
-        } = context;
-        for i in 0..team.len() {
-            let friends: Vec<_> = team
-                .iter()
-                .enumerate()
-                .filter(|(j, _)| *j != i)
-                .map(|(_, t)| t.pos)
-                .chain(player)
-                .collect();
-            let reserved: Vec<_> = friends
-                .iter()
-                .copied()
-                .chain(
-                    team.iter()
-                        .enumerate()
-                        .filter(|(j, _)| *j != i)
-                        .filter_map(|(_, t)| t.target.map(map::anchor)),
-                )
-                .collect();
-            let others: Vec<_> = friends
-                .iter()
-                .copied()
-                .chain(hostiles.iter().map(|t| t.pos))
-                .collect();
-            let t = &mut team[i];
+    fn drive_team(team:&mut [Tank],knowledge:&mut Knowledge,bullets:&mut Vec<Bullet>,context:TeamContext<'_>){
+        let TeamContext{map,hostiles,player,pickups,pickups_known,hq,mode,friendly,tick}=context;
+        let len=team.len();
+        // Alternate priority so the first tank does not always win a reservation.
+        for order in 0..len{
+            let i=(order+(tick/120) as usize%len)%len;
+            let friends:Vec<_>=team.iter().enumerate().filter(|(j,_)|*j!=i).map(|(_,t)|t.pos).chain(player).collect();
+            let reserved:Vec<_>=friends.iter().copied().chain(team.iter().enumerate().filter(|(j,_)|*j!=i).filter_map(|(_,t)|t.target.or_else(||t.route.first().copied()).map(map::anchor))).collect();
+            let others:Vec<_>=friends.iter().copied().chain(hostiles.iter().map(|t|t.pos)).collect();
+            let t=&mut team[i];
             t.timers();
-            if t.target.is_none() {
-                let c = ((t.pos.0 / UNIT) as usize, (t.pos.1 / UNIT) as usize);
-                // Only shoot at a perceived target, a known HQ, or an encountered brick.
-                if let Some(dir) = ai::firing_direction(map, t, hostiles, &friends, friendly) {
-                    t.dir = dir;
-                    Self::shoot(bullets, t, friendly);
-                    // Do not permanently camp a firing lane when reloading.
-                    if t.cooldown
-                        == (if friendly {
-                            t.kind.specs().reload
-                        } else {
-                            t.kind.specs().reload * 2
-                        })
-                    {
-                        continue;
-                    }
-                }
-                let hq = Dir::ALL.into_iter().find(|&dir| {
-                    let (dx, dy) = dir.delta();
-                    let k = if dx > 0 || dy > 0 { map::FOOTPRINT as i32 } else { 1 };
-                    let mid=(map::FOOTPRINT/2) as i32;
-                    map::offset(c, dx*k+dy.abs()*mid, dy*k+dx.abs()*mid)
-                        .is_some_and(|n| knowledge.tile(n) == Some(Tile::Base))
-                });
-                if !friendly && (mode == Ai::Assault || (mode == Ai::Sweep && tick % 600 < 180)) {
-                    if let Some(dir) =
-                        hq.filter(|&d| ai::safe_fire(map, t, d, &friends, UNIT as f32 * 3.))
-                    {
-                        t.dir = dir;
-                        Self::shoot(bullets, t, false);
-                        continue;
-                    }
-                }
-                if tick % 12 == (i as u64) % 12 || tick == 1 {
-                    knowledge.visit(c);
-                    let visible_pickup=pickups.iter().filter(|p|{
-                        let a=map::anchor(p.cell);let center=vec2((a.0+HULL/2) as f32,(a.1+HULL/2) as f32);
-                        ai::in_cone(t,center)&&ai::visible(map,t.center(),center,false)
-                    }).min_by_key(|p|p.cell.0.abs_diff(c.0)+p.cell.1.abs_diff(c.1)).map(|p|p.cell);
-                    if let Some(n) = knowledge.plan(
-                        c,
-                        ai::PlanPolicy{mode,friendly,siege:t.kind.specs().siege,pickup:visible_pickup},
-                        &reserved,
-                        tick,
-                        i + (tick / 120) as usize,
-                    ) {
-                        t.origin = Some(c);
-                        t.target = Some(n);
-                        t.stalled = 0;
-                    } else {
-                        // Rotate sensors rather than firing at an unseen obstacle.
-                        t.dir = Dir::ALL[(t.dir as usize + 1) % 4];
-                    }
-                }
-            }
-            if let Some(target) = t.target {
-                let p = map::anchor(target);
-                let delta = ((p.0 - t.pos.0).signum(), (p.1 - t.pos.1).signum());
-                if delta == (0, 0) {
-                    t.target = None;
-                    t.origin = None;
-                    t.stalled = 0;
-                    continue;
-                }
-                if delta.0 != 0 && delta.1 != 0 {
-                    t.target = None;
-                    t.origin = None;
-                    continue;
-                }
-                t.dir = Dir::from_delta(delta);
-                let remaining = (p.0 - t.pos.0).abs() + (p.1 - t.pos.1).abs();
-                let budget = t.budget(!friendly).min(remaining);
-                let before = t.pos;
-                t.step(map, &others, budget);
-                if t.pos == p {
-                    t.target = None;
-                    t.origin = None;
-                    t.stalled = 0;
-                } else if budget > 0 && t.pos == before {
-                    t.stalled = t.stalled.saturating_add(1);
-                    // Contact sensors reveal the next occupied terrain cells, not the entire map.
-                    let (dx, dy) = t.dir.delta();
-                    let next = (t.pos.0 + dx, t.pos.1 + dy);
-                    let mut brick = false;
-                    let mut solid = false;
-                    let mut hq = false;
-                    if next.0 >= 0
-                        && next.1 >= 0
-                        && next.0 + HULL <= W as i32 * UNIT
-                        && next.1 + HULL <= H as i32 * UNIT
-                    {
-                        for y in next.1 / UNIT..=(next.1 + HULL - 1) / UNIT {
-                            for x in next.0 / UNIT..=(next.0 + HULL - 1) / UNIT {
-                                let c = (x as usize, y as usize);
-                                let tile = map.get(c);
-                                if tile.blocks_tank() {
-                                    knowledge.learn(c, tile, tick);
-                                    brick |= tile.can_demolish(t.kind.specs().siege);
-                                    solid |= tile!=Tile::Base&&!tile.can_demolish(t.kind.specs().siege);
-                                    hq |= tile == Tile::Base;
-                                }
+            let mut budget=t.budget(!friendly);
+            // Plan at anchors, but carry the pixel budget across consecutive waypoints.
+            // A firing decision can briefly interrupt movement; reloading cannot.
+            for _ in 0..4{
+                if t.target.is_none(){
+                    let aligned=t.pos.0%UNIT==0&&t.pos.1%UNIT==0;
+                    let c=((t.pos.0/UNIT)as usize,(t.pos.1/UNIT)as usize);
+                    if !aligned{
+                        // Recover an aligned anchor from old snapshots or a yielding move.
+                        let (dx,dy)=t.dir.delta();
+                        let x=if dx<0{(t.pos.0+UNIT-1)/UNIT}else{t.pos.0/UNIT};
+                        let y=if dy<0{(t.pos.1+UNIT-1)/UNIT}else{t.pos.1/UNIT};
+                        t.target=Some((x as usize,y as usize));
+                        t.route.clear();
+                    }else{
+                        if t.cooldown==0{
+                            let target=ai::firing_direction(map,t,hostiles,&friends,friendly,hq)
+                                .or_else(||if friendly{None}else{ai::hq_fire(knowledge,map,t,&friends)});
+                            if let Some(dir)=target{
+                                t.dir=dir;
+                                Self::shoot(bullets,t,friendly,friendly);
+                                t.route.clear();t.next_plan=tick;
+                                break;
                             }
                         }
-                    } else {
-                        solid = true;
-                    }
-                    if brick
-                        && !solid
-                        && !hq
-                        && ai::safe_fire(map, t, t.dir, &friends, UNIT as f32 * 3.)
-                    {
-                        Self::shoot(bullets, t, friendly);
-                    }
-                    // Give way after a short wait. Retreat to the previous aligned anchor
-                    // before choosing another route; never target another team's current cell.
-                    if solid || hq || (!brick && t.stalled >= 18) || t.stalled >= 180 {
-                        if let Some(origin) = t.origin.take() {
-                            if map::anchor(origin) != t.pos {
-                                t.target = Some(origin);
-                            } else {
-                                t.target = None;
-                            }
-                        } else if t.pos.0 % UNIT == 0 && t.pos.1 % UNIT == 0 {
-                            t.target = None;
-                        } else {
-                            // Legacy saves may lack an origin. Recover the aligned anchor behind us.
-                            let (dx, dy) = t.dir.delta();
-                            let x = if dx < 0 {
-                                (t.pos.0 + UNIT - 1) / UNIT
-                            } else {
-                                t.pos.0 / UNIT
-                            };
-                            let y = if dy < 0 {
-                                (t.pos.1 + UNIT - 1) / UNIT
-                            } else {
-                                t.pos.1 / UNIT
-                            };
-                            if x >= 0 && y >= 0 && x < (W - map::FOOTPRINT + 1) as i32 && y < (H - map::FOOTPRINT + 1) as i32 {
-                                t.target = Some((x as usize, y as usize));
+                        if tick>=t.next_plan||t.route.is_empty(){
+                            if tick<t.next_plan&&t.route.is_empty(){break;}
+                            let avoid=t.avoid.filter(|&(_,until)|tick<until).map(|(c,_)|c);
+                            let pickup=pickups.iter().filter_map(|p|{
+                                let a=map::anchor(p.cell);let center=vec2((a.0+HULL/2)as f32,(a.1+HULL/2)as f32);
+                                if !ai::in_cone(t,center)||!ai::visible(map,t.center(),center,false){return None;}
+                                let gain=if pickups_known{ai::pickup_gain(t,p.kind,friendly)}else{ai::expected_pickup_gain(t,friendly)};
+                                (gain>0).then_some((p.cell,gain))
+                            }).max_by_key(|&(p,gain)|gain*2-(p.0.abs_diff(c.0)+p.1.abs_diff(c.1))as i32*4);
+                            let policy=ai::PlanPolicy{mode,friendly,siege:t.kind.specs().siege,hq,pickup,heading:t.dir,avoid};
+                            if let Some(plan)=knowledge.plan(c,policy,&reserved,tick,i+(tick/120)as usize){
+                                t.route=plan.route;t.intent=plan.intent;t.next_plan=tick.saturating_add(72);
+                            }else{
+                                t.route.clear();t.intent=ai::Intent::Yield;t.next_plan=tick.saturating_add(12+i as u64);
+                                t.dir=Dir::ALL[(t.dir as usize+1)%4];
+                                break;
                             }
                         }
-                        t.stalled = 0;
+                        if t.route.is_empty(){break;}
+                        let n=t.route.remove(0);
+                        // A cached route is not permission to move into a newly occupied cell.
+                        if c.0.abs_diff(n.0)+c.1.abs_diff(n.1)!=1||reserved.iter().any(|&p|map::overlaps(map::anchor(n),p)){
+                            t.route.clear();t.avoid=Some((n,tick.saturating_add(180)));t.next_plan=tick;
+                            break;
+                        }
+                        t.origin=Some(c);t.target=Some(n);t.stalled=0;
                     }
-                } else if t.pos != before {
-                    t.stalled = 0;
                 }
+                let Some(target)=t.target else{break;};
+                let p=map::anchor(target);
+                let delta=((p.0-t.pos.0).signum(),(p.1-t.pos.1).signum());
+                if delta==(0,0){t.target=None;t.origin=None;t.stalled=0;if t.route.is_empty(){t.next_plan=tick;}continue;}
+                if delta.0!=0&&delta.1!=0{t.target=None;t.route.clear();t.next_plan=tick;break;}
+                t.dir=Dir::from_delta(delta);
+                // Shoot while traversing a straight firing lane, without turning
+                // away from an unfinished cardinal movement segment.
+                if t.cooldown==0&&ai::firing_direction(map,t,hostiles,&friends,friendly,hq)==Some(t.dir){
+                    Self::shoot(bullets,t,friendly,friendly);
+                }
+                if budget==0{break;}
+                let remaining=(p.0-t.pos.0).abs()+(p.1-t.pos.1).abs();
+                let before=t.pos;
+                t.step(map,&others,budget.min(remaining));
+                let moved=(t.pos.0-before.0).abs()+(t.pos.1-before.1).abs();
+                budget-=moved;
+                if t.pos==p{
+                    knowledge.visit(target);t.target=None;t.origin=None;t.stalled=0;
+                    if t.route.is_empty(){t.next_plan=tick;}
+                    if budget==0{break;}
+                    continue;
+                }
+                if moved>0{t.stalled=0;break;}
+                t.stalled=t.stalled.saturating_add(1);
+                let(dx,dy)=t.dir.delta();let next=(t.pos.0+dx,t.pos.1+dy);
+                let mut breakable=false;let mut solid=false;
+                if next.0>=0&&next.1>=0&&next.0+HULL<=W as i32*UNIT&&next.1+HULL<=H as i32*UNIT{
+                    for y in next.1/UNIT..=(next.1+HULL-1)/UNIT{for x in next.0/UNIT..=(next.0+HULL-1)/UNIT{
+                        let c=(x as usize,y as usize);let tile=map.get(c);
+                        if tile.blocks_tank(){
+                            knowledge.learn(c,tile,tick);
+                            let can_break=tile.can_demolish(t.kind.specs().siege)&&(!friendly||!ai::protected_wall(map,c,hq));
+                            breakable|=can_break;solid|=!can_break;
+                        }
+                    }}
+                }else{solid=true;}
+                let can_shoot=breakable&&!solid&&ai::breach_safe(map,t,t.dir,&friends,friendly,hq);
+                if can_shoot{Self::shoot(bullets,t,friendly,friendly);}
+                // A destructible wall may take several reload cycles, but if no
+                // damage is possible, retreat promptly rather than firing forever.
+                let timeout=if can_shoot{t.kind.specs().reload*8}else{24};
+                if solid||t.stalled>=timeout{
+                    t.route.clear();t.intent=ai::Intent::Yield;
+                    t.avoid=Some((target,tick.saturating_add(240)));t.next_plan=tick;
+                    if let Some(origin)=t.origin.take(){
+                        t.target=(map::anchor(origin)!=t.pos).then_some(origin);
+                    }else if t.pos.0%UNIT==0&&t.pos.1%UNIT==0{t.target=None;}
+                    else{
+                        let (dx,dy)=t.dir.delta();
+                        let x=if dx<0{(t.pos.0+UNIT-1)/UNIT}else{t.pos.0/UNIT};
+                        let y=if dy<0{(t.pos.1+UNIT-1)/UNIT}else{t.pos.1/UNIT};
+                        t.target=Some((x as usize,y as usize));
+                    }
+                    t.stalled=0;
+                }
+                break;
             }
         }
     }
@@ -731,7 +682,7 @@ impl Game {
                 p.carry = 0;
             }
             if input.fire {
-                Self::shoot(&mut self.bullets, p, true);
+                Self::shoot(&mut self.bullets, p, true,false);
             }
         }
         // Sensors run at 10 Hz. Both sides share observations, not hidden map data.
@@ -768,6 +719,7 @@ impl Game {
             .cloned()
             .collect();
         let player_pos = self.player.as_ref().map(|t| t.pos);
+        let own_hq=self.map.find(Tile::Base).first().copied();
         Self::drive_team(
             &mut self.enemies,
             &mut self.enemy_knowledge,
@@ -777,6 +729,7 @@ impl Game {
                 hostiles: &friendly,
                 player: None,
                 pickups: &self.pickups,
+                pickups_known:self.pickups_known,hq:None,
                 mode: self.ai,
                 friendly: false,
                 tick: self.tick,
@@ -792,6 +745,7 @@ impl Game {
                 hostiles: &hostiles,
                 player: player_pos,
                 pickups: &self.pickups,
+                pickups_known:self.pickups_known,hq:own_hq,
                 mode: self.ai,
                 friendly: true,
                 tick: self.tick,
@@ -829,7 +783,7 @@ impl Game {
                     for &c in &cells {
                         memory.learn(c, self.map.get(c), self.tick);
                     }
-                    if !b.friendly || self.friendly_fire {
+                    if (!b.friendly || self.friendly_fire)&&!b.protect_hq {
                         self.base_alive = false;
                         self.status = Status::Lost;
                         if let Some(c)=self.map.find(Tile::Base).first(){let(x,y)=map::anchor(*c);self.effects.push(Fx{pos:vec2((x+HULL/2)as f32,(y+HULL/2)as f32),kind:FxKind::Blast,born:self.tick});}
@@ -846,6 +800,7 @@ impl Game {
                 walls.sort_unstable();walls.dedup();
                 let blocked=!walls.is_empty();
                 for c in walls{
+                    if b.protect_hq&&ai::protected_wall(&self.map,c,own_hq){continue;}
                     for (n,next) in self.map.hit_wall(c,b.siege){memory.learn(n,next,self.tick);}
                 }
                 if blocked {
@@ -1006,7 +961,7 @@ mod tests {
         for expected in [Tile::BrickDamaged,Tile::BrickCritical,Tile::Floor]{
             g.bullets.push(Bullet {
                 pos: vec2(p.0 as f32 + 8., p.1 as f32 + 8.),
-                dir: Dir::Right, friendly:true, damage:1,siege:false,speed:360,
+                dir: Dir::Right, friendly:true, damage:1,siege:false,protect_hq:false,speed:360,
             });
             g.update(Input::default(), STEP);
             assert_eq!(g.map.get(c), expected);
@@ -1021,8 +976,7 @@ mod tests {
             dir: Dir::Up,
             friendly: false,
             damage: 1,
-            siege: false,
-            speed: 360,
+            siege:false,protect_hq:false,speed: 360,
         });
         g.update(Input::default(), STEP);
         assert_eq!(g.status, Status::Lost);
@@ -1084,8 +1038,7 @@ fn destroyed_upgrade_falls_back_to_standard() {
         dir: Dir::Right,
         friendly: false,
         damage: 2,
-            siege: false,
-        speed: 360,
+            siege:false,protect_hq:false,speed: 360,
     });
     g.update(Input::default(), STEP);
     assert!(g.player.is_none());
@@ -1105,16 +1058,14 @@ fn projectile_speeds_differ() {
         dir: Dir::Right,
         friendly: true,
         damage: 1,
-            siege: false,
-        speed: 360,
+            siege:false,protect_hq:false,speed: 360,
     });
     g.bullets.push(Bullet {
         pos: vec2(200., 65.),
         dir: Dir::Right,
         friendly: true,
         damage: 1,
-            siege: false,
-        speed: 480,
+            siege:false,protect_hq:false,speed: 480,
     });
     g.update(Input::default(), STEP);
     assert_eq!(g.bullets[0].pos.x, 203.);
@@ -1133,8 +1084,7 @@ fn friendly_fire_option() {
         dir: Dir::Right,
         friendly: true,
         damage: 1,
-            siege: false,
-        speed: 360,
+            siege:false,protect_hq:false,speed: 360,
     });
     g.update(Input::default(), STEP);
     assert_eq!(g.player.as_ref().unwrap().hp, 2);
@@ -1145,8 +1095,7 @@ fn friendly_fire_option() {
         dir: Dir::Right,
         friendly: true,
         damage: 1,
-            siege: false,
-        speed: 360,
+            siege:false,protect_hq:false,speed: 360,
     });
     g.update(Input::default(), STEP);
     assert_eq!(g.player.as_ref().unwrap().hp, 1);
@@ -1222,7 +1171,7 @@ fn fog_visibility_uses_current_detection() {
 fn siege_is_not_the_same_as_tank_damage(){
     let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();let c=(4,4);let p=map::anchor(c);g.map.paint(c,Tile::Reinforced,map::Shape::Horizontal);
     for (siege,expected) in [(false,Tile::Reinforced),(true,Tile::ReinforcedDamaged),(true,Tile::ReinforcedCritical),(true,Tile::Floor)]{
-        g.bullets.push(Bullet{pos:vec2(p.0 as f32+8.,p.1 as f32+8.),dir:Dir::Right,friendly:true,damage:2,siege,speed:360});g.update(Input::default(),STEP);assert_eq!(g.map.get(c),expected);
+        g.bullets.push(Bullet{pos:vec2(p.0 as f32+8.,p.1 as f32+8.),dir:Dir::Right,friendly:true,damage:2,siege,protect_hq:false,speed:360});g.update(Input::default(),STEP);assert_eq!(g.map.get(c),expected);
     }
 }
 #[cfg(test)]
@@ -1249,7 +1198,7 @@ fn enemy_kill_drops_one_crate(){
     let enemy=&mut g.enemies[0];
     enemy.hp=1;
     let pos=enemy.center();
-    g.bullets.push(Bullet{pos,dir:Dir::Right,friendly:true,damage:1,siege:false,speed:360});
+    g.bullets.push(Bullet{pos,dir:Dir::Right,friendly:true,damage:1,siege:false,protect_hq:false,speed:360});
     g.update(Input::default(),STEP);
     assert_eq!(g.kills,1);
     assert_eq!(g.pickups.len(),1);
@@ -1273,4 +1222,35 @@ fn shot_and_movement_drive_cosmetics(){
     let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();
     g.update(Input{dir:Some(Dir::Right),fire:true},STEP);
     let t=g.player.as_ref().unwrap();assert!(t.tread_distance>0);assert!(t.muzzle_flash>0);assert_eq!(t.reload_fraction(),0.);
+}
+
+#[cfg(test)]
+#[test]
+fn revealed_pickups_reject_downgrades(){
+    let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();
+    g.update(Input::default(),STEP);
+    let enemy=&mut g.enemies[0];enemy.transform(TankKind::Heavy);
+    let c=((enemy.pos.0/UNIT)as usize,(enemy.pos.1/UNIT)as usize);
+    g.pickups.push(Pickup{cell:c,kind:TankKind::Scout});
+    g.collect_pickups();assert_eq!(g.enemies[0].kind,TankKind::Heavy);assert_eq!(g.pickups.len(),1);
+    g.pickups_known=false;g.collect_pickups();assert_eq!(g.enemies[0].kind,TankKind::Scout);assert!(g.pickups.is_empty());
+}
+#[cfg(test)]
+#[test]
+fn allied_ai_shell_preserves_hq_wall(){
+    let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();
+    let c=(19,26);let before=g.map.get(c);assert!(before.is_wall());
+    let p=map::anchor(c);
+    g.bullets.push(Bullet{pos:vec2(p.0 as f32+8.,p.1 as f32+8.),dir:Dir::Right,friendly:true,damage:2,siege:true,protect_hq:true,speed:360});
+    g.update(Input::default(),STEP);assert_eq!(g.map.get(c),before);
+}
+#[cfg(test)]
+#[test]
+fn forward_vision_crosses_open_battlefield(){
+    let m=Map::default_map();let mut map=m.clone();
+    for y in 0..H{for x in 0..W{map.set((x,y),Tile::Floor);}}
+    let t=Tank::new((2,2),Dir::Right,TankKind::Standard);
+    let other=Tank::new((30,2),Dir::Left,TankKind::Standard);
+    assert!(ai::detects(&map,&t,&other));
+    map.set((15,3),Tile::Steel);assert!(!ai::detects(&map,&t,&other));
 }

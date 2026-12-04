@@ -230,6 +230,7 @@ fn save_session(session: &mut Option<Session>, settings: Settings, msg: &mut Str
         s.show_all_tanks = settings.show_all_tanks;
         s.reveal_pickups = settings.reveal_pickups;
         s.game.friendly_fire = settings.friendly_fire;
+            s.game.pickups_known = settings.reveal_pickups;
         s.game.set_allies(settings.allies);
         if let Some(path) = pick_save(true) {
             *msg = match s.save(&path) {
@@ -280,6 +281,7 @@ fn new_session(
             s.show_all_tanks = settings.show_all_tanks;
             s.reveal_pickups = settings.reveal_pickups;
             s.game.friendly_fire = settings.friendly_fire;
+            s.game.pickups_known = settings.reveal_pickups;
             s.game.set_allies(settings.allies);
             *session = Some(s);
             *msg = "New campaign ready (paused)".into();
@@ -470,7 +472,7 @@ async fn main() {
         clear_background(BG);
         txt("TANK / RUST", OX, 37., 34., ACCENT);
         draw_line(OX,48.,984.,48.,2.,Color::from_rgba(112,114,93,255));
-        txt("RETRO ARCADE   /   VERSION 0.6", 266., 35., 18., MUTED);
+        txt("TACTICAL AI   /   VERSION 0.7", 266., 35., 18., MUTED);
         gfx::set_tick(0);
         panel_frame(SX, OY, 224., 560.);
         match screen {
@@ -569,16 +571,16 @@ async fn main() {
             }
             Screen::Settings => {
                 txt("SETTINGS", 48., 115., 32., ACCENT);
-                txt("Enemy behavior", 48., 156., 22., INK);
+                txt("Tactical preference", 48., 156., 22., INK);
                 let labels = Ai::ALL.map(Ai::name);
                 let ix = Ai::ALL.iter().position(|&a| a == settings.ai).unwrap_or(0);
                 if let Some(i) = dropdown("ai", &mut open, &labels, ix, 48., 170., 280.) {
                     settings.ai = Ai::ALL[i];
                 }
-                txt("HQ assault: locate and attack HQ.", 370., 192., 20., MUTED);
-                txt("Sweep: explore unknown terrain.", 370., 225., 20., MUTED);
+                txt("HQ assault: stronger objective priority.", 370., 192., 20., MUTED);
+                txt("Sweep: stronger exploration priority.", 370., 225., 20., MUTED);
                 txt(
-                    "Hunt: pursue last observed hostile.",
+                    "Hunt: stronger interception priority.",
                     370.,
                     258.,
                     20.,
@@ -681,7 +683,7 @@ async fn main() {
                 ) {
                     settings.reveal_pickups = !settings.reveal_pickups;
                 }
-                txt("Show the replacement tank", 682., 369., 17., MUTED);
+                txt("AI also evaluates revealed types.", 682., 369., 17., MUTED);
                 if button("BACK", 48., 570., 200., 42., false) {
                     screen = settings_back;
                     open = None;
@@ -707,6 +709,7 @@ async fn main() {
                 if let Some(g) = active(&mut session, &mut practice, is_practice) {
                     g.ai = settings.ai;
                     g.friendly_fire = settings.friendly_fire;
+                    g.pickups_known = settings.reveal_pickups;
                     g.set_allies(settings.allies);
                     if garage_key {
                         if g.can_buy() {
@@ -799,21 +802,30 @@ async fn main() {
                             &g.enemies
                         };
                         for e in team {
-                            let p = e.center() + vec2(OX, OY);
-                            let d = e.dir.vec();
-                            let side = vec2(-d.y, d.x);
-                            let front = p + d * ai::FRONT as f32;
-                            let l = p + d * (ai::SIDE as f32) + side * ai::SIDE as f32;
-                            let r = p + d * (ai::SIDE as f32) - side * ai::SIDE as f32;
-                            draw_line(p.x, p.y, l.x, l.y, 1., SKYBLUE);
-                            draw_line(p.x, p.y, r.x, r.y, 1., SKYBLUE);
-                            draw_line(p.x, p.y, front.x, front.y, 1., SKYBLUE);
-                            if let Some((x, y)) = e.target {
-                                let q =
-                                    vec2(OX + x as f32 * CELL + HULL as f32/2., OY + y as f32 * CELL + HULL as f32/2.);
-                                draw_line(p.x, p.y, q.x, q.y, 2., GREEN);
-                                draw_circle_lines(q.x, q.y, 5., 1.5, GREEN);
+                            let local=e.center();let p=local+vec2(OX,OY);
+                            let d=e.dir.vec();let side=vec2(-d.y,d.x);
+                            // Clip the extended sight guides to actual map boundaries and occlusion.
+                            for ray in [d,(d+side*0.65).normalize(),(d-side*0.65).normalize()]{
+                                let mut end=local;
+                                for step in (4..=ai::FRONT).step_by(4){
+                                    let q=local+ray*step as f32;
+                                    if game::cell_at(q).is_none(){break;}
+                                    end=q;
+                                    if !ai::visible(&g.map,local,q,false){break;}
+                                }
+                                let q=end+vec2(OX,OY);
+                                draw_line(p.x,p.y,q.x,q.y,1.,Color::from_rgba(114,205,255,170));
                             }
+                            let mut last=p;
+                            for (x,y) in e.target.iter().chain(e.route.iter()).copied(){
+                                let q=vec2(OX+x as f32*CELL+HULL as f32/2.,OY+y as f32*CELL+HULL as f32/2.);
+                                draw_line(last.x,last.y,q.x,q.y,2.,GREEN);
+                                draw_circle_lines(q.x,q.y,3.,1.,GREEN);last=q;
+                            }
+                            let label=e.intent.label();
+                            let w=measure_text(label,None,15,1.).width;
+                            draw_rectangle(p.x-w/2.-3.,p.y-HULL as f32/2.-19.,w+6.,17.,Color::from_rgba(8,12,16,215));
+                            txt(label,p.x-w/2.,p.y-HULL as f32/2.-6.,15.,INK);
                         }
                     }
                     let show_all = !settings.debug || settings.show_all_tanks;
@@ -1058,6 +1070,7 @@ async fn main() {
                             Ok(()) => {
                                 s.game.set_allies(settings.allies);
                                 s.game.friendly_fire = settings.friendly_fire;
+            s.game.pickups_known = settings.reveal_pickups;
                                 msg = "Next mission ready".into();
                                 accumulator = 0.;
                             }
@@ -1146,6 +1159,7 @@ async fn main() {
                         Ok(mut g) => {
                             g.ai = settings.ai;
                             g.friendly_fire = settings.friendly_fire;
+                    g.pickups_known = settings.reveal_pickups;
                             g.set_allies(settings.allies);
                             practice = Some(g);
                             is_practice = true;
