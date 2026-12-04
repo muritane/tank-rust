@@ -816,11 +816,7 @@ async fn main() {
                                 .into();
                                 break;
                             }
-                            if let Some((kind,_))=g.last_player_change.filter(|&(_,at)|g.tick().saturating_sub(at)<360){
-                        txt("MYSTERY TRANSFORM",SX+14.,532.,18.,SKYBLUE);
-                        txt(kind.name(),SX+14.,556.,22.,ACCENT);
-                    }
-                    if g.status != Status::Playing {
+                            if g.status != Status::Playing {
                                 paused = true;
                                 accumulator = 0.;
                                 break;
@@ -1088,6 +1084,10 @@ async fn main() {
                         };
                         paused = true;
                     }
+                    if let Some((kind,_))=g.last_player_change.filter(|&(_,at)|g.tick().saturating_sub(at)<360){
+                        txt("MYSTERY TRANSFORM",SX+14.,532.,18.,SKYBLUE);
+                        txt(kind.name(),SX+14.,556.,22.,ACCENT);
+                    }
                     if g.status != Status::Playing {
                         let s = if g.status == Status::Lost {
                             "MISSION FAILED"
@@ -1181,14 +1181,13 @@ async fn main() {
                     } else {
                         CELL
                     };
-                    draw_rectangle_lines(
-                        OX + x as f32 * CELL + 1.,
-                        OY + y as f32 * CELL + 1.,
-                        s - 2.,
-                        s - 2.,
-                        2.,
-                        ACCENT,
-                    );
+                    if s==CELL || (x+FOOTPRINT<=W&&y+FOOTPRINT<=H){
+                        draw_rectangle_lines(
+                            OX + x as f32 * CELL + 1.,
+                            OY + y as f32 * CELL + 1.,
+                            s - 2., s - 2., 2., ACCENT,
+                        );
+                    }
                 }
                 txt("MAP WORKSHOP", SX + 14., 92., 23., ACCENT);
                 txt("Objects use 3x3 cells", SX + 14., 116., 16., MUTED);

@@ -117,6 +117,10 @@ impl Knowledge {
             if let Some(step) = first[i] {
                 let frontier = self.frontier(c) as i64;
                 let travel = d * 5;
+                let demolition = (c.1..c.1+map::FOOTPRINT)
+                    .flat_map(|y|(c.0..c.0+map::FOOTPRINT).map(move|x|(x,y)))
+                    .filter(|&n|self.tile(n).is_some_and(|t|t.can_demolish(siege)))
+                    .count() as i64*12;
                 let revisit = self.visits[i].min(40) as i64 * 4;
                 let hunt = target.map(|p| ((p.0.abs_diff(c.0) + p.1.abs_diff(c.1)) as i64) * 13);
                 let assault = if !friendly && mode == Ai::Assault {
@@ -129,7 +133,7 @@ impl Knowledge {
                 };
                 // A currently visible mystery crate is attractive to either team, regardless of type.
                 let crate_score=pickup.map(|p|((p.0.abs_diff(c.0)+p.1.abs_diff(c.1)) as i64)*28);
-                let score=travel+revisit+crate_score.or(hunt).or(assault).unwrap_or(-frontier*6);
+                let score=travel+revisit+demolition+crate_score.or(hunt).or(assault).unwrap_or(-frontier*6);
                 if pickup==Some(c){return Some(step);}
                 if best.is_none_or(|(old, _)| score < old) {
                     best = Some((score, step));

@@ -425,6 +425,9 @@ impl Game {
         if self.pickups.len()>100 || self.pickups.iter().any(|p|p.cell.0>W-map::FOOTPRINT||p.cell.1>H-map::FOOTPRINT||!self.map.fits(map::anchor(p.cell),false)){
             return Err("Invalid saved transformation crate".into());
         }
+        if self.pickups.iter().enumerate().any(|(i,p)|self.pickups[i+1..].iter().any(|q|map::overlaps(map::anchor(p.cell),map::anchor(q.cell)))){
+            return Err("Overlapping saved transformation crates".into());
+        }
         if self.bullets.len() > 10000
             || self.bullets.iter().any(|b| {
                 cell_at(b.pos).is_none()
@@ -895,7 +898,7 @@ impl Game {
             }
         }
         self.bullets = survivors;
-        for _ in 0..drops{self.drop_pickup();}
+        for _ in 0..drops { self.drop_pickup(); }
         let mut dead = vec![false; self.bullets.len()];
         for i in 0..self.bullets.len() {
             if dead[i] {
@@ -1205,3 +1208,21 @@ fn mystery_crates_transform_both_sides_and_survive_save(){
 #[cfg(test)]
 #[test]
 fn all_tank_types_can_be_rolled(){let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();g.rng_state=123;let mut counts=[0;4];for _ in 0..4000{counts[g.random_index(4)]+=1;}assert!(counts.iter().all(|&n|(850..1150).contains(&n)));}
+
+#[cfg(test)]
+#[test]
+fn enemy_kill_drops_one_crate(){
+    let mut g=Game::new(Map::default_map(),TankKind::Standard).unwrap();
+    g.rng_state=123;
+    g.update(Input::default(),STEP);
+    let enemy=&mut g.enemies[0];
+    enemy.hp=1;
+    let pos=enemy.center();
+    g.bullets.push(Bullet{pos,dir:Dir::Right,friendly:true,damage:1,siege:false,speed:360});
+    g.update(Input::default(),STEP);
+    assert_eq!(g.kills,1);
+    assert_eq!(g.pickups.len(),1);
+    let c=g.pickups[0].cell;
+    assert!(g.map.fits(map::anchor(c),false));
+    assert_eq!(g.credits,TankKind::Standard.specs().bounty);
+}

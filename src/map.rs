@@ -508,3 +508,13 @@ fn wall_materials_and_roundtrip(){
     assert_eq!(Tile::Steel.after_hit(true),Tile::Steel);
     for tile in [Tile::BrickDamaged,Tile::BrickCritical,Tile::Reinforced,Tile::ReinforcedDamaged,Tile::ReinforcedCritical]{m.set(c,tile);assert_eq!(Map::parse(&m.encode()).unwrap().get(c),tile);}
 }
+
+#[cfg(test)]
+#[test]
+fn migrate_v3_anchors_to_three_cells(){
+    let mut lines=DEFAULT_MAP.lines().map(str::to_owned).collect::<Vec<_>>();
+    lines[0]="TANK-RUST 3".into();
+    let map=Map::parse(&lines.join("\n")).unwrap();
+    assert!(map.validate().is_ok());
+    assert!(map.encode().starts_with("TANK-RUST 4\n"));
+}
